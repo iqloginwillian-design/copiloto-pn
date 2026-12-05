@@ -1,14 +1,17 @@
 # Copiloto Pullback Noturno (BTC) - robo de avisos no Telegram
 # Le os candles da Binance (gratis), confere os filtros da estrategia
-# e manda mensagem no Telegram. NAO compra nem vende nada sozinho.
+# e manda mensagem (e imagem do grafico) no Telegram.
+# NAO compra nem vende nada sozinho.
 #
 # Como rodar:
 #   No GitHub: roda sozinho a cada 15 minutos (arquivo .github/workflows/copiloto.yml)
-#   No notebook: python copiloto.py --loop   (fica ligado ate fechar a janela)
-#   Teste:       python copiloto.py --teste  (manda o painel atual no Telegram)
+#              Botao "Run workflow": modo "teste" ou "backtest".
+#   No notebook: python copiloto.py --loop      (fica ligado, roda a cada 15 min)
+#                python copiloto.py --teste     (manda o painel atual no Telegram)
+#                python copiloto.py --backtest  (testa a estrategia no passado)
 
 import csv
-from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 import sys
@@ -16,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 # ----------------- CONFIGURACAO -----------------
@@ -24,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 # PARES = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
 PARES = "TODOS"
 # Filtro de volume: so as moedas mais negociadas nas ultimas 24 horas.
-# Moeda com muito volume da menos sinal falso. 0 = sem filtro (todas).
+# 0 = sem filtro (todas).
 TOP_VOLUME = 0
 # Fase 1 = so BTC. Sinal nos outros chega como "estudo".
 # Quando quiser operar outro par, e so colocar ele aqui.
@@ -42,6 +46,15 @@ CANDLES_RECUO = 3           # quantos candles de 15 min olhar pro recuo ate a az
 CANDLES_STOP = 5            # stop abaixo da minima desses ultimos candles
 FOLGA_STOP_PCT = 0.1        # folguinha abaixo da minima
 LEITURAS_JUNTAS = 8         # quantos pares le ao mesmo tempo
+# Imagens
+MAX_IMAGENS = 5             # no maximo 5 graficos por rodada (BTC primeiro, depois maior volume)
+CANDLES_NA_IMAGEM = 80      # quantos candles de 15 min aparecem no grafico
+# Backtest
+BACKTEST_DIAS = 30          # quantos dias para tras
+BACKTEST_EXEMPLOS = 5       # 5 que deram certo + 5 que deram errado
+BACKTEST_LEITURAS = 4       # mais devagar, pra Binance nao bloquear
+MAX_CANDLES_OPERACAO = 96   # se nao bater stop nem alvo em 24h, sai no preco
+TAXA_IDA_VOLTA_PCT = 0.2    # taxa da Binance (0,1% pra entrar + 0,1% pra sair)
 # moedas que nao fazem sentido (estaveis, atreladas ao dolar/euro, ouro)
 FORA = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "PAX", "EUR", "AEUR",
         "USDE", "USD1", "RLUSD", "XUSD", "BFUSD", "EURI", "PAXG", "GBP", "TRY", "BRL"}
@@ -51,6 +64,9 @@ BRASILIA = timezone(timedelta(hours=-3))
 PASTA = os.path.dirname(os.path.abspath(__file__))
 ARQ_ESTADO = os.path.join(PASTA, "estado.json")
 ARQ_DIARIO = os.path.join(PASTA, "diario.csv")
+ARQ_BACKTEST = os.path.join(PASTA, "backtest.csv")
+MS_15M = 15 * 60 * 1000
+MS_1H = 60 * 60 * 1000
 
 # Varios enderecos da Binance: se um bloquear, tenta o proximo.
 ENDERECOS = [
@@ -61,31 +77,9 @@ ENDERECOS = [
 ]
 
 
-def baixar_candles(par, intervalo, quantidade=300):
-    erros = []
-    for base in ENDERECOS:
-        url = f"{base}/api/v3/klines?symbol={urllib.parse.quote(par)}&interval={intervalo}&limit={quantidade}"
-        try:
-            with urllib.request.urlopen(url, timeout=15) as r:
-                dados = json.loads(r.read().decode())
-            agora_ms = time.time() * 1000
-            # tira o candle que ainda esta aberto (Regra n 1: so candle fechado)
-            fechados = [c for c in dados if c[6] < agora_ms]
-            return [
-                {
-                    "abre": int(c[0]),
-                    "o": float(c[1]),
-                    "h": float(c[2]),
-                    "l": float(c[3]),
-                    "c": float(c[4]),
-                    "v": float(c[5]),
-                }
-                for c in fechados
-            ]
-        except Exception as e:  # tenta o proximo endereco
-            erros.append(f"{base}: {e}")
-    raise RuntimeError("Nao consegui ler a Binance:\n" + "\n".join(erros))
-
+# ============================================================
+# Binance
+# ============================================================
 
 def baixar_json(caminho):
     erros = []
@@ -93,9 +87,38 @@ def baixar_json(caminho):
         try:
             with urllib.request.urlopen(base + caminho, timeout=30) as r:
                 return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code in (418, 429):  # pediu pra ir mais devagar
+                time.sleep(5)
+            erros.append(f"{base}: {e}")
         except Exception as e:
             erros.append(f"{base}: {e}")
     raise RuntimeError("Nao consegui ler a Binance:\n" + "\n".join(erros))
+
+
+def baixar_candles(par, intervalo, quantidade=300, fim_ms=None):
+    """Baixa candles FECHADOS. Se precisar de mais de 1000, busca em partes."""
+    brutos = []
+    fim = fim_ms
+    while len(brutos) < quantidade:
+        lim = min(1000, quantidade - len(brutos))
+        q = f"/api/v3/klines?symbol={urllib.parse.quote(par)}&interval={intervalo}&limit={lim}"
+        if fim is not None:
+            q += f"&endTime={int(fim)}"
+        dados = baixar_json(q)
+        if not dados:
+            break
+        brutos = dados + brutos
+        fim = dados[0][0] - 1
+        if len(dados) < lim:
+            break
+    agora_ms = time.time() * 1000
+    # tira o candle que ainda esta aberto (Regra n 1: so candle fechado)
+    return [
+        {"abre": int(c[0]), "o": float(c[1]), "h": float(c[2]),
+         "l": float(c[3]), "c": float(c[4]), "v": float(c[5])}
+        for c in brutos if c[6] < agora_ms
+    ]
 
 
 def listar_pares():
@@ -113,17 +136,29 @@ def listar_pares():
         ):
             pares.append(s["symbol"])
     if TOP_VOLUME:
-        volumes = {
-            t["symbol"]: float(t.get("quoteVolume") or 0)
-            for t in baixar_json("/api/v3/ticker/24hr?type=MINI")
-        }
-        pares.sort(key=lambda p: volumes.get(p, 0), reverse=True)
+        vol = volumes_24h()
+        pares.sort(key=lambda p: vol.get(p, 0), reverse=True)
         pares = pares[:TOP_VOLUME]
     # BTC sempre entra, e primeiro: ele puxa o mercado
     if "BTCUSDT" in pares:
         pares.remove("BTCUSDT")
     return ["BTCUSDT"] + pares
 
+
+def volumes_24h():
+    try:
+        return {
+            t["symbol"]: float(t.get("quoteVolume") or 0)
+            for t in baixar_json("/api/v3/ticker/24hr?type=MINI")
+        }
+    except Exception as e:
+        print("Nao consegui ler os volumes:", e)
+        return {}
+
+
+# ============================================================
+# Estrategia
+# ============================================================
 
 def mme(valores, periodo):
     """Media movel exponencial, igual a do TradingView (comeca pela media simples)."""
@@ -148,62 +183,86 @@ def na_janela(agora):
     return ini <= minutos <= fim
 
 
-def analisar(c1h, c15, lado="compra"):
-    """lado = "compra" (tendencia de alta) ou "venda" (espelho, tendencia de baixa)."""
-    fech1h = [c["c"] for c in c1h]
-    amarela_1h = mme(fech1h, 50)
-    fech15 = [c["c"] for c in c15]
-    azul = mme(fech15, 20)
-    amarela_15 = mme(fech15, 50)
+def hora_fechamento(abre_ms):
+    return datetime.fromtimestamp(abre_ms / 1000, BRASILIA) + timedelta(minutes=15)
 
-    ult = c15[-1]
+
+def preparar(c1h, c15):
+    """Calcula as medias uma vez so. Serve pro robo ao vivo e pro backtest."""
+    f1h = [c["c"] for c in c1h]
+    f15 = [c["c"] for c in c15]
+    ctx = {
+        "c1h": c1h, "c15": c15, "f1h": f1h,
+        "amarela_1h": mme(f1h, 50),
+        "azul": mme(f15, 20),
+        "amarela_15": mme(f15, 50),
+    }
+    # para cada candle de 15 min: qual o ultimo candle de 1h ja FECHADO naquela hora
+    idx, j = [], -1
+    for c in c15:
+        fim15 = c["abre"] + MS_15M
+        while j + 1 < len(c1h) and c1h[j + 1]["abre"] + MS_1H <= fim15:
+            j += 1
+        idx.append(j)
+    ctx["idx1h"] = idx
+    return ctx
+
+
+def avaliar(ctx, i, lado="compra"):
+    """Confere os filtros no candle i (de 15 min). Devolve None se faltar historico."""
+    c15, azul = ctx["c15"], ctx["azul"]
+    j = ctx["idx1h"][i]
+    ama, f1h = ctx["amarela_1h"], ctx["f1h"]
+    if i < CANDLES_STOP or i - CANDLES_RECUO + 1 < 0 or azul[i - CANDLES_RECUO + 1] is None:
+        return None
+    if j < 1 or ama[j] is None or ama[j - 1] is None:
+        return None
+
+    ult = c15[i]
     preco = ult["c"]
     corpo = abs(ult["c"] - ult["o"])
+    ultimos = range(i - CANDLES_RECUO + 1, i + 1)
+    janela_stop = c15[i - CANDLES_STOP + 1: i + 1]
 
     if lado == "compra":
         # 1: no 1h, preco acima da amarela (MME 50) e ela subindo
-        f1 = fech1h[-1] > amarela_1h[-1] and amarela_1h[-1] > amarela_1h[-2]
+        f1 = f1h[j] > ama[j] and ama[j] > ama[j - 1]
         # 2: no 15 min, recuou ate a azul (MME 20)
-        f2 = any(c15[-i]["l"] <= azul[-i] for i in range(1, CANDLES_RECUO + 1))
+        f2 = any(c15[k]["l"] <= azul[k] for k in ultimos)
         # 3: candle verde fechado acima da azul
-        f3 = ult["c"] > ult["o"] and ult["c"] > azul[-1]
+        f3 = ult["c"] > ult["o"] and ult["c"] > azul[i]
         # pavio de cima nao pode ser maior que o corpo
         pavio_ok = (ult["h"] - max(ult["c"], ult["o"])) <= corpo
-        minima = min(c["l"] for c in c15[-CANDLES_STOP:])
-        stop = minima * (1 - FOLGA_STOP_PCT / 100)
+        stop = min(c["l"] for c in janela_stop) * (1 - FOLGA_STOP_PCT / 100)
         dist_pct = (preco - stop) / preco * 100
         alvo = preco + ALVO_X * (preco - stop)
     else:
         # ESPELHO
         # 1: no 1h, preco abaixo da amarela e ela caindo
-        f1 = fech1h[-1] < amarela_1h[-1] and amarela_1h[-1] < amarela_1h[-2]
+        f1 = f1h[j] < ama[j] and ama[j] < ama[j - 1]
         # 2: no 15 min, repicou (subiu) ate a azul
-        f2 = any(c15[-i]["h"] >= azul[-i] for i in range(1, CANDLES_RECUO + 1))
+        f2 = any(c15[k]["h"] >= azul[k] for k in ultimos)
         # 3: candle vermelho fechado abaixo da azul
-        f3 = ult["c"] < ult["o"] and ult["c"] < azul[-1]
+        f3 = ult["c"] < ult["o"] and ult["c"] < azul[i]
         # pavio de baixo nao pode ser maior que o corpo (compradores reagindo)
         pavio_ok = (min(ult["c"], ult["o"]) - ult["l"]) <= corpo
-        maxima = max(c["h"] for c in c15[-CANDLES_STOP:])
-        stop = maxima * (1 + FOLGA_STOP_PCT / 100)
+        stop = max(c["h"] for c in janela_stop) * (1 + FOLGA_STOP_PCT / 100)
         dist_pct = (stop - preco) / preco * 100
         alvo = preco - ALVO_X * (stop - preco)
 
+    stop_ok = 0 < dist_pct <= STOP_MAX_PCT
     return {
-        "lado": lado,
-        "candle": ult["abre"],
-        "preco": preco,
-        "azul": azul[-1],
-        "amarela_15": amarela_15[-1],
-        "amarela_1h": amarela_1h[-1],
-        "f1": f1,
-        "f2": f2,
-        "f3": f3,
-        "pavio_ok": pavio_ok,
-        "stop": stop,
-        "alvo": alvo,
-        "dist_pct": dist_pct,
-        "stop_ok": 0 < dist_pct <= STOP_MAX_PCT,
+        "lado": lado, "i": i, "candle": ult["abre"], "preco": preco,
+        "azul": azul[i], "amarela_15": ctx["amarela_15"][i], "amarela_1h": ama[j],
+        "f1": f1, "f2": f2, "f3": f3, "pavio_ok": pavio_ok,
+        "stop": stop, "alvo": alvo, "dist_pct": dist_pct, "stop_ok": stop_ok,
+        "sinal": f1 and f2 and f3 and pavio_ok and stop_ok,
     }
+
+
+def analisar(c1h, c15, lado="compra"):
+    """Avalia o ultimo candle fechado (usado ao vivo)."""
+    return avaliar(preparar(c1h, c15), len(c15) - 1, lado)
 
 
 def sn(v):
@@ -227,14 +286,121 @@ def painel(a, janela):
     )
 
 
+# ============================================================
+# Imagem do grafico
+# ============================================================
+
+def grafico(c15, azul, amarela, ini, fim, titulo, entrada=None, stop=None, alvo=None,
+            i_ent=None, i_sai=None, lado="compra"):
+    """Desenha o grafico (velas + azul + amarela + entrada/stop/alvo) e devolve o PNG."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fundo, texto = "#131722", "#d1d4dc"
+    fig, ax = plt.subplots(figsize=(10, 5.6), dpi=110)
+    fig.patch.set_facecolor(fundo)
+    ax.set_facecolor(fundo)
+    xs = list(range(ini, fim + 1))
+    menor_corpo = max(abs(c15[fim]["c"]) * 0.00005, 1e-12)
+    for x in xs:
+        c = c15[x]
+        cor = "#26a69a" if c["c"] >= c["o"] else "#ef5350"
+        ax.vlines(x, c["l"], c["h"], color=cor, linewidth=1)
+        ax.bar(x, max(abs(c["c"] - c["o"]), menor_corpo), bottom=min(c["o"], c["c"]),
+               color=cor, width=0.6)
+    nan = float("nan")
+    ax.plot(xs, [azul[x] if azul[x] is not None else nan for x in xs],
+            color="#2962ff", linewidth=1.8, label="MME 20 (azul)")
+    ax.plot(xs, [amarela[x] if amarela[x] is not None else nan for x in xs],
+            color="#f7c600", linewidth=1.8, label="MME 50 (amarela)")
+
+    def linha(valor, cor, nome):
+        ax.axhline(valor, color=cor, linestyle="--", linewidth=1.1)
+        ax.text(fim + 0.8, valor, f" {nome} {preco_fmt(valor)}", color=cor,
+                va="center", fontsize=8, clip_on=False,
+                bbox=dict(facecolor=fundo, edgecolor=cor, boxstyle="round,pad=0.2"))
+
+    if entrada is not None:
+        linha(entrada, texto, "Entrada")
+    if stop is not None:
+        linha(stop, "#ef5350", "Stop")
+    if alvo is not None:
+        linha(alvo, "#26a69a", "Alvo")
+    if i_ent is not None and ini <= i_ent <= fim:
+        c = c15[i_ent]
+        if lado == "compra":
+            ax.scatter([i_ent], [c["l"]], marker="^", s=90, color="#26a69a", zorder=5, label="Entrada")
+        else:
+            ax.scatter([i_ent], [c["h"]], marker="v", s=90, color="#ef5350", zorder=5, label="Entrada")
+    if i_sai is not None and ini <= i_sai <= fim:
+        ax.scatter([i_sai], [c15[i_sai]["c"]], marker="X", s=80, color="#ff9800", zorder=5, label="Saída")
+
+    passo = max(1, len(xs) // 8)
+    marcas = xs[::passo]
+    ax.set_xticks(marcas)
+    ax.set_xticklabels([hora_fechamento(c15[x]["abre"]).strftime("%d/%m\n%H:%M") for x in marcas],
+                       fontsize=8)
+    ax.tick_params(colors=texto, labelsize=8)
+    for lado_borda in ax.spines.values():
+        lado_borda.set_color("#2a2e39")
+    ax.grid(color="#2a2e39", linewidth=0.5)
+    ax.set_title(titulo, color=texto, fontsize=12)
+    ax.legend(loc="upper left", fontsize=8, facecolor=fundo, edgecolor="#2a2e39", labelcolor=texto)
+    ax.set_xlim(ini - 1, fim + 6)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=fundo, bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def grafico_ao_vivo(a, ctx, titulo):
+    c15 = ctx["c15"]
+    fim = len(c15) - 1
+    ini = max(0, fim - CANDLES_NA_IMAGEM + 1)
+    com_linhas = a["sinal"]
+    return grafico(
+        c15, ctx["azul"], ctx["amarela_15"], ini, fim, titulo,
+        entrada=a["preco"] if com_linhas else None,
+        stop=a["stop"] if com_linhas else None,
+        alvo=a["alvo"] if com_linhas else None,
+        i_ent=fim if com_linhas else None, lado=a["lado"],
+    )
+
+
+# ============================================================
+# Telegram
+# ============================================================
+
 CHAT_DESCOBERTO = None
 
 
-def _chamar_telegram(token, metodo, dados=None):
+def _multipart(campos, foto):
+    limite = "----copiloto" + str(int(time.time() * 1000))
+    partes = []
+    for k, v in campos.items():
+        partes.append(
+            f'--{limite}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        )
+    partes.append(
+        f'--{limite}\r\nContent-Disposition: form-data; name="photo"; filename="grafico.png"\r\n'
+        f"Content-Type: image/png\r\n\r\n".encode() + foto + b"\r\n"
+    )
+    partes.append(f"--{limite}--\r\n".encode())
+    return b"".join(partes), f"multipart/form-data; boundary={limite}"
+
+
+def _chamar_telegram(token, metodo, dados=None, foto=None):
     url = f"https://api.telegram.org/bot{token}/{metodo}"
-    corpo = urllib.parse.urlencode(dados).encode() if dados else None
+    cabecalho = {}
+    if foto is not None:
+        corpo, tipo = _multipart(dados or {}, foto)
+        cabecalho["Content-Type"] = tipo
+    else:
+        corpo = urllib.parse.urlencode(dados).encode() if dados else None
+    req = urllib.request.Request(url, data=corpo, headers=cabecalho)
     try:
-        with urllib.request.urlopen(url, data=corpo, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         resposta = e.read().decode(errors="replace")
@@ -253,12 +419,12 @@ def descobrir_chat(token):
     return None
 
 
-def enviar_telegram(texto):
+def _enviar(metodo, dados, foto=None):
     global CHAT_DESCOBERTO
     token = os.environ.get("TELEGRAM_TOKEN", "").strip()
     chat = CHAT_DESCOBERTO or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token:
-        print("Sem TELEGRAM_TOKEN. Mensagem seria:\n" + texto)
+        print(f"Sem TELEGRAM_TOKEN. ({metodo}) " + str(dados.get("text") or dados.get("caption") or ""))
         return
     partes = token.split(":")
     if len(partes) != 2 or not partes[0].isdigit() or len(partes[1]) < 30 or " " in token:
@@ -269,7 +435,7 @@ def enviar_telegram(texto):
         )
     r = {"ok": False, "error_code": 400}
     if chat:
-        r = _chamar_telegram(token, "sendMessage", {"chat_id": chat, "text": texto})
+        r = _chamar_telegram(token, metodo, {**dados, "chat_id": chat}, foto)
     if r.get("ok"):
         return
     codigo = r.get("error_code")
@@ -279,10 +445,10 @@ def enviar_telegram(texto):
         if certo and certo != chat:
             print(f"*** ATENCAO: o seu Id certo e {certo}. Troque o TELEGRAM_CHAT_ID no cofre por esse numero. ***")
             CHAT_DESCOBERTO = certo
-            r = _chamar_telegram(token, "sendMessage", {
-                "chat_id": certo,
-                "text": texto + f"\n\n(Aviso: o seu Id certo é {certo}. Troque o TELEGRAM_CHAT_ID no cofre do GitHub.)",
-            })
+            novos = dict(dados)
+            if "text" in novos:
+                novos["text"] += f"\n\n(Aviso: o seu Id certo é {certo}. Troque o TELEGRAM_CHAT_ID no cofre do GitHub.)"
+            r = _chamar_telegram(token, metodo, {**novos, "chat_id": certo}, foto)
             if r.get("ok"):
                 return
     dicas = {
@@ -293,6 +459,47 @@ def enviar_telegram(texto):
     }
     raise RuntimeError(f"Telegram recusou ({codigo}): {dicas.get(codigo, '')} Resposta: {r.get('description')}")
 
+
+def enviar_telegram(texto):
+    _enviar("sendMessage", {"text": texto})
+
+
+def enviar_foto(png, legenda):
+    _enviar("sendPhoto", {"caption": legenda[:1000]}, foto=png)
+
+
+def enviar_imagens(lista):
+    """lista de (funcao_que_gera_png, legenda). Erro numa imagem nao para o robo."""
+    for gerar, legenda in lista:
+        try:
+            png = gerar()
+        except ImportError:
+            print("Sem a biblioteca de graficos (matplotlib): imagens desligadas.")
+            return
+        except Exception as e:
+            print("Erro ao desenhar imagem:", e)
+            continue
+        try:
+            enviar_foto(png, legenda)
+        except Exception as e:
+            print("Erro ao mandar imagem:", e)
+        time.sleep(1.2)  # o Telegram nao gosta de muitas fotos seguidas
+
+
+def enviar_em_partes(cabecalho, linhas, rodape=""):
+    """Telegram aceita ate 4096 letras por mensagem: divide se precisar."""
+    bloco = cabecalho
+    for linha in linhas:
+        if len(bloco) + len(linha) + len(rodape) > 3800:
+            enviar_telegram(bloco)
+            bloco = cabecalho + "(continuação)\n"
+        bloco += linha + "\n"
+    enviar_telegram(bloco + rodape)
+
+
+# ============================================================
+# Estado e diario
+# ============================================================
 
 def ler_estado():
     try:
@@ -307,6 +514,10 @@ def salvar_estado(estado):
         json.dump(estado, f)
 
 
+def num_csv(v):
+    return f"{v:.4f}" if v < 10 else f"{v:.2f}"
+
+
 def anotar_diario(par, a, hora, tipo):
     novo = not os.path.exists(ARQ_DIARIO)
     with open(ARQ_DIARIO, "a", newline="") as f:
@@ -315,7 +526,7 @@ def anotar_diario(par, a, hora, tipo):
             w.writerow(["data_hora_brasilia", "par", "tipo", "preco", "stop", "alvo", "stop_pct", "resultado"])
         w.writerow([
             hora.strftime("%d/%m/%Y %H:%M"), par, tipo,
-            *[(f"{v:.4f}" if v < 10 else f"{v:.2f}") for v in (a["preco"], a["stop"], a["alvo"])],
+            num_csv(a["preco"]), num_csv(a["stop"]), num_csv(a["alvo"]),
             f"{a['dist_pct']:.2f}", "",  # resultado: preencher depois (ganhou/perdeu)
         ])
 
@@ -328,21 +539,32 @@ def preco_fmt(v):
     return f"{v:,.4f}" if v < 10 else f"{v:,.2f}"
 
 
+# ============================================================
+# Robo ao vivo
+# ============================================================
+
 def analisar_par(par):
     """Le um par e devolve o resultado (ou None se nao tiver historico suficiente)."""
     c1h = baixar_candles(par, "1h")
     c15 = baixar_candles(par, "15m")
     if len(c1h) < 60 or len(c15) < 60:
         return None  # moeda nova demais, sem historico
+    ctx = preparar(c1h, c15)
+    i = len(c15) - 1
+
     def completar(a):
+        if a is None:
+            return None
         a["par"] = par
-        a["hora"] = datetime.fromtimestamp(a["candle"] / 1000, BRASILIA) + timedelta(minutes=15)
+        a["hora"] = hora_fechamento(a["candle"])
         a["janela"] = na_janela(a["hora"])
-        a["sinal"] = a["f1"] and a["f2"] and a["f3"] and a["pavio_ok"] and a["stop_ok"]
+        a["ctx"] = ctx
         return a
 
-    a = completar(analisar(c1h, c15, "compra"))
-    a["venda"] = completar(analisar(c1h, c15, "venda")) if OLHAR_VENDA else None
+    a = completar(avaliar(ctx, i, "compra"))
+    if a is None:
+        return None
+    a["venda"] = completar(avaliar(ctx, i, "venda")) if OLHAR_VENDA else None
     return a
 
 
@@ -372,15 +594,14 @@ def linha_estudo(a):
     )
 
 
-def enviar_em_partes(cabecalho, linhas, rodape=""):
-    """Telegram aceita ate 4096 letras por mensagem: divide se precisar."""
-    bloco = cabecalho
-    for linha in linhas:
-        if len(bloco) + len(linha) + len(rodape) > 3800:
-            enviar_telegram(bloco)
-            bloco = cabecalho + "(continuação)\n"
-        bloco += linha + "\n"
-    enviar_telegram(bloco + rodape)
+def legenda_sinal(a, tipo):
+    seta = "🟢 COMPRA" if a["lado"] == "compra" else "📉 VENDA (espelho)"
+    return (
+        f"{seta} – {nome(a['par'])} – {tipo}\n"
+        f"Candle fechado às {a['hora']:%H:%M} (Brasília)\n"
+        f"Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
+        f"Alvo {preco_fmt(a['alvo'])}"
+    )
 
 
 def rodar_uma_vez(teste=False):
@@ -408,6 +629,11 @@ def rodar_uma_vez(teste=False):
             if vendas:
                 texto += " (" + ", ".join(nome(v["par"]) for v in vendas[:30]) + ")"
         enviar_telegram(texto + "\n\nO robô tá funcionando! 👍")
+        if btc:
+            enviar_imagens([(
+                lambda: grafico_ao_vivo(btc, btc["ctx"], f"BTC – gráfico de 15 min – candle das {btc['hora']:%H:%M}"),
+                "🧪 Teste: gráfico do BTC agora (linha azul = MME 20, amarela = MME 50)",
+            )])
         return
 
     estado = ler_estado()
@@ -416,6 +642,7 @@ def rodar_uma_vez(teste=False):
         avisados = {}
     estado["ultimo_aviso"] = avisados
 
+    novos = []  # (sinal, tipo) que foram avisados agora -> candidatos a imagem
     estudo = []
     for a in resultados:
         if not a["sinal"] or avisados.get(a["par"]) == a["candle"]:
@@ -434,9 +661,11 @@ def rodar_uma_vez(teste=False):
                 "Máx. 3 operações por noite; 2 perdas seguidas = encerra."
             )
             anotar_diario(a["par"], a, a["hora"], "entrada")
+            novos.append((a, "ENTRADA"))
         elif AVISAR_FORA_DA_JANELA or a["par"] not in PARES_OPERAVEIS:
             estudo.append(a)
             anotar_diario(a["par"], a, a["hora"], "estudo")
+            novos.append((a, "só estudo"))
 
     vendas = []
     for a in resultados:
@@ -446,13 +675,14 @@ def rodar_uma_vez(teste=False):
         avisados[a["par"] + ":venda"] = v["candle"]
         vendas.append(v)
         anotar_diario(v["par"], v, v["hora"], "estudo-venda")
+        novos.append((v, "só estudo"))
 
     if estudo:
         hora = estudo[0]["hora"]
         enviar_em_partes(
             f"📚 Sinais para ESTUDO – NÃO operar\nCandle das {hora:%H:%M} (Brasília) – {len(estudo)} par(es)\n\n",
             [linha_estudo(a) for a in estudo],
-            "\nFase 1 = só BTC, na janela das 20h às 22h30.\n"
+            "\nFase 1 = só BTC.\n"
             "Moeda pequena dá muito sinal falso: olhe o BTC primeiro.",
         )
 
@@ -465,8 +695,222 @@ def rodar_uma_vez(teste=False):
             "Em spot não dá pra vender a descoberto: isso aqui é só pra aprender.",
         )
 
+    # Imagens: no maximo MAX_IMAGENS, BTC primeiro, depois as de maior volume
+    if novos and MAX_IMAGENS:
+        vol = volumes_24h() if len(novos) > 1 else {}
+        novos.sort(key=lambda x: (x[0]["par"] != "BTCUSDT", -vol.get(x[0]["par"], 0)))
+        lista = []
+        for s, tipo in novos[:MAX_IMAGENS]:
+            titulo = f"{nome(s['par'])} – {'COMPRA' if s['lado'] == 'compra' else 'VENDA (espelho)'} – 15 min"
+            lista.append((lambda s=s, titulo=titulo: grafico_ao_vivo(s, s["ctx"], titulo),
+                          legenda_sinal(s, tipo)))
+        if len(novos) > MAX_IMAGENS:
+            lista[-1] = (lista[-1][0], lista[-1][1] + f"\n(+{len(novos) - MAX_IMAGENS} sinais sem imagem nesta rodada)")
+        enviar_imagens(lista)
+
     salvar_estado(estado)
 
+
+# ============================================================
+# Backtest
+# ============================================================
+
+def simular(ctx, lado):
+    """Anda candle por candle no passado. Uma operacao por vez em cada par."""
+    c15 = ctx["c15"]
+    n = len(c15)
+    ops = []
+    i = 100  # deixa as medias "aquecerem"
+    while i < n:
+        a = avaliar(ctx, i, lado)
+        if not a or not a["sinal"] or not na_janela(hora_fechamento(c15[i]["abre"])):
+            i += 1
+            continue
+        risco = abs(a["preco"] - a["stop"])
+        res = None
+        ultimo = min(n, i + 1 + MAX_CANDLES_OPERACAO)
+        for k in range(i + 1, ultimo):
+            c = c15[k]
+            if lado == "compra":
+                bateu_stop, bateu_alvo = c["l"] <= a["stop"], c["h"] >= a["alvo"]
+            else:
+                bateu_stop, bateu_alvo = c["h"] >= a["stop"], c["l"] <= a["alvo"]
+            if bateu_stop:  # se bater os dois no mesmo candle, conta como perda (pessimista)
+                res = ("perda", -1.0, k)
+                break
+            if bateu_alvo:
+                res = ("ganho", ALVO_X, k)
+                break
+        if res is None:
+            if ultimo - (i + 1) < MAX_CANDLES_OPERACAO:
+                break  # os dados acabaram com a operacao ainda aberta: nao conta
+            k = ultimo - 1
+            mov = (c15[k]["c"] - a["preco"]) * (1 if lado == "compra" else -1)
+            res = ("tempo", mov / risco if risco else 0.0, k)
+        resultado, r, k = res
+        ops.append({
+            "lado": lado, "resultado": resultado, "R": r,
+            "R_liq": r - TAXA_IDA_VOLTA_PCT / a["dist_pct"],
+            "t_ent": c15[i]["abre"], "t_sai": c15[k]["abre"],
+            "preco": a["preco"], "stop": a["stop"], "alvo": a["alvo"], "dist_pct": a["dist_pct"],
+        })
+        i = k + 1
+    return ops
+
+
+def backtest_par(par):
+    c15 = baixar_candles(par, "15m", BACKTEST_DIAS * 96 + 150)
+    c1h = baixar_candles(par, "1h", BACKTEST_DIAS * 24 + 100)
+    if len(c15) < 250 or len(c1h) < 60:
+        return []
+    ctx = preparar(c1h, c15)
+    ops = simular(ctx, "compra")
+    if OLHAR_VENDA:
+        ops += simular(ctx, "venda")
+    for o in ops:
+        o["par"] = par
+    return ops
+
+
+def resumo_ops(ops):
+    g = sum(1 for o in ops if o["resultado"] == "ganho")
+    p = sum(1 for o in ops if o["resultado"] == "perda")
+    t = sum(1 for o in ops if o["resultado"] == "tempo")
+    decididas = g + p
+    acerto = g / decididas * 100 if decididas else 0
+    r = sum(o["R"] for o in ops)
+    rl = sum(o["R_liq"] for o in ops)
+    return (f"{len(ops)} operações | ✅ {g} ganhos | ❌ {p} perdas | ⏱ {t} por tempo\n"
+            f"Acerto: {acerto:.0f}% | Resultado: {r:+.1f}R (com taxas: {rl:+.1f}R)")
+
+
+def grafico_exemplo(o):
+    """Baixa de novo o pedaco do grafico daquela operacao e desenha."""
+    candles_op = int((o["t_sai"] - o["t_ent"]) / MS_15M)
+    depois = 10
+    fim_ms = o["t_sai"] + depois * MS_15M + MS_15M - 1
+    c15 = baixar_candles(o["par"], "15m", candles_op + depois + 300, fim_ms=fim_ms)
+    pos = {c["abre"]: k for k, c in enumerate(c15)}
+    ie, isai = pos.get(o["t_ent"]), pos.get(o["t_sai"])
+    if ie is None or isai is None:
+        raise RuntimeError("nao achei os candles da operacao")
+    f15 = [c["c"] for c in c15]
+    ini = max(60, ie - 60)
+    fim = min(len(c15) - 1, isai + depois)
+    rotulo = {"ganho": "GANHO", "perda": "PERDA", "tempo": "SAIU POR TEMPO"}[o["resultado"]]
+    lado = "COMPRA" if o["lado"] == "compra" else "VENDA (espelho)"
+    titulo = f"{nome(o['par'])} – {lado} – {rotulo} ({o['R']:+.1f}R)"
+    return grafico(c15, mme(f15, 20), mme(f15, 50), ini, fim, titulo,
+                   entrada=o["preco"], stop=o["stop"], alvo=o["alvo"],
+                   i_ent=ie, i_sai=isai, lado=o["lado"])
+
+
+def legenda_exemplo(o):
+    ent = hora_fechamento(o["t_ent"])
+    sai = hora_fechamento(o["t_sai"])
+    rotulo = {"ganho": "✅ GANHO", "perda": "❌ PERDA", "tempo": "⏱ SAIU POR TEMPO"}[o["resultado"]]
+    lado = "COMPRA" if o["lado"] == "compra" else "VENDA (espelho)"
+    return (f"{rotulo} – {nome(o['par'])} – {lado}\n"
+            f"Entrada {ent:%d/%m %H:%M} a {preco_fmt(o['preco'])} | stop {preco_fmt(o['stop'])} "
+            f"({o['dist_pct']:.2f}%) | alvo {preco_fmt(o['alvo'])}\n"
+            f"Saída {sai:%d/%m %H:%M} → {o['R']:+.1f}R")
+
+
+def escolher_exemplos(ops, resultado, vol, qtd):
+    """BTC primeiro, depois moedas com mais volume; um exemplo por moeda."""
+    cand = [o for o in ops if o["resultado"] == resultado]
+    cand.sort(key=lambda o: (o["par"] != "BTCUSDT", -vol.get(o["par"], 0), -o["t_ent"]))
+    vistos, saida = set(), []
+    for o in cand:
+        if o["par"] in vistos:
+            continue
+        vistos.add(o["par"])
+        saida.append(o)
+        if len(saida) >= qtd:
+            break
+    return saida
+
+
+def rodar_backtest():
+    pares = listar_pares()
+    enviar_telegram(
+        f"⏳ Backtest começou: {len(pares)} pares, últimos {BACKTEST_DIAS} dias.\n"
+        "Pode levar uns 10 minutos. Já te mando o resultado."
+    )
+    ops, falhas = [], []
+
+    def um(par):
+        try:
+            return par, backtest_par(par), None
+        except Exception as e:
+            return par, [], e
+
+    with ThreadPoolExecutor(max_workers=BACKTEST_LEITURAS) as ex:
+        for par, o, erro in ex.map(um, pares):
+            if erro:
+                print(f"Erro em {par}: {erro}")
+                falhas.append(par)
+            ops.extend(o)
+    print(f"Backtest: {len(ops)} operacoes em {len(pares) - len(falhas)} pares")
+
+    # salva todas as operacoes num arquivo, pra estudar depois
+    with open(ARQ_BACKTEST, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["par", "lado", "entrada_brasilia", "preco", "stop", "alvo", "stop_pct",
+                    "resultado", "saida_brasilia", "R", "R_com_taxas"])
+        for o in sorted(ops, key=lambda o: o["t_ent"]):
+            w.writerow([o["par"], o["lado"], hora_fechamento(o["t_ent"]).strftime("%d/%m/%Y %H:%M"),
+                        num_csv(o["preco"]), num_csv(o["stop"]), num_csv(o["alvo"]), f"{o['dist_pct']:.2f}",
+                        o["resultado"], hora_fechamento(o["t_sai"]).strftime("%d/%m/%Y %H:%M"),
+                        f"{o['R']:.2f}", f"{o['R_liq']:.2f}"])
+
+    compra = [o for o in ops if o["lado"] == "compra"]
+    venda = [o for o in ops if o["lado"] == "venda"]
+    btc_c = [o for o in compra if o["par"] == "BTCUSDT"]
+    btc_v = [o for o in venda if o["par"] == "BTCUSDT"]
+
+    por_par = {}
+    for o in ops:
+        por_par.setdefault(o["par"], []).append(o)
+    ranking = [(p, sum(x["R_liq"] for x in l), len(l)) for p, l in por_par.items() if len(l) >= 3]
+    ranking.sort(key=lambda x: x[1], reverse=True)
+    melhores = ", ".join(f"{nome(p)} {r:+.1f}R" for p, r, _ in ranking[:5]) or "—"
+    piores = ", ".join(f"{nome(p)} {r:+.1f}R" for p, r, _ in ranking[-5:][::-1]) or "—"
+
+    texto = (
+        f"📊 BACKTEST – últimos {BACKTEST_DIAS} dias (gráfico de 15 min)\n"
+        f"Pares testados: {len(pares) - len(falhas)} de {len(pares)}\n\n"
+        f"🟢 COMPRA (todos os pares)\n{resumo_ops(compra)}\n\n"
+    )
+    if OLHAR_VENDA:
+        texto += f"📉 VENDA – espelho (todos os pares)\n{resumo_ops(venda)}\n\n"
+    texto += f"₿ BTC compra\n{resumo_ops(btc_c)}\n"
+    if OLHAR_VENDA:
+        texto += f"₿ BTC venda\n{resumo_ops(btc_v)}\n"
+    texto += (
+        f"\n🏆 Melhores pares (3+ operações, com taxas): {melhores}\n"
+        f"⚠️ Piores: {piores}\n\n"
+        "Como ler:\n"
+        "• R = o tamanho do risco. +2R = ganhou o dobro do que arriscou; −1R = perdeu o que arriscou.\n"
+        f"• Com alvo de {ALVO_X:g}x, precisa acertar mais de {100 / (1 + ALVO_X):.0f}% só pra empatar (antes das taxas).\n"
+        f"• 'Com taxas' desconta {TAXA_IDA_VOLTA_PCT:g}% por operação (entrar + sair na Binance).\n"
+        "• Se stop e alvo bateram no mesmo candle, contei como perda (jeito pessimista).\n"
+        f"• Sem stop nem alvo em 24h, saiu no preço (⏱).\n"
+        "• Passado não garante futuro. Isso é estudo, não promessa."
+    )
+    enviar_telegram(texto)
+
+    vol = volumes_24h()
+    exemplos = (escolher_exemplos(ops, "ganho", vol, BACKTEST_EXEMPLOS)
+                + escolher_exemplos(ops, "perda", vol, BACKTEST_EXEMPLOS))
+    if exemplos:
+        enviar_telegram(f"🖼 Agora {len(exemplos)} exemplos: primeiro os que deram certo, depois os que deram errado.")
+        enviar_imagens([(lambda o=o: grafico_exemplo(o), legenda_exemplo(o)) for o in exemplos])
+
+
+# ============================================================
+# Ligar
+# ============================================================
 
 def loop():
     print("Copiloto ligado no notebook. Para desligar: Ctrl + C")
@@ -481,8 +925,11 @@ def loop():
 
 
 if __name__ == "__main__":
+    modo = os.environ.get("MODO", "").strip().lower()
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     if "--loop" in sys.argv:
         loop()
+    elif "--backtest" in sys.argv or (manual and modo == "backtest"):
+        rodar_backtest()
     else:
-        manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         rodar_uma_vez(teste=("--teste" in sys.argv) or manual)
