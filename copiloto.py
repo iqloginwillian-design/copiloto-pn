@@ -29,9 +29,13 @@ TOP_VOLUME = 0
 # Fase 1 = so BTC. Sinal nos outros chega como "estudo".
 # Quando quiser operar outro par, e so colocar ele aqui.
 PARES_OPERAVEIS = ["BTCUSDT"]
+# Espelho (venda): procura tambem sinais de baixa. Em spot nao da pra vender
+# a descoberto, entao a venda chega SEMPRE como estudo.
+OLHAR_VENDA = True
 STOP_MAX_PCT = 2.0          # stop maior que isso = nao entra
 ALVO_X = 2.0                # alvo = 2x a distancia do stop
-JANELA_INICIO = (20, 0)     # 20h00 (Brasilia)
+USAR_JANELA = False         # False = BTC pode dar sinal de entrada a qualquer hora
+JANELA_INICIO = (20, 0)     # 20h00 (Brasilia) - so vale se USAR_JANELA = True
 JANELA_FIM = (22, 30)       # 22h30 (Brasilia)
 AVISAR_FORA_DA_JANELA = True  # fora da janela avisa so como "estudo"
 CANDLES_RECUO = 3           # quantos candles de 15 min olhar pro recuo ate a azul
@@ -136,13 +140,16 @@ def mme(valores, periodo):
 
 
 def na_janela(agora):
+    if not USAR_JANELA:
+        return True
     minutos = agora.hour * 60 + agora.minute
     ini = JANELA_INICIO[0] * 60 + JANELA_INICIO[1]
     fim = JANELA_FIM[0] * 60 + JANELA_FIM[1]
     return ini <= minutos <= fim
 
 
-def analisar(c1h, c15):
+def analisar(c1h, c15, lado="compra"):
+    """lado = "compra" (tendencia de alta) ou "venda" (espelho, tendencia de baixa)."""
     fech1h = [c["c"] for c in c1h]
     amarela_1h = mme(fech1h, 50)
     fech15 = [c["c"] for c in c15]
@@ -151,32 +158,38 @@ def analisar(c1h, c15):
 
     ult = c15[-1]
     preco = ult["c"]
-
-    # Filtro 1: no 1h, preco acima da amarela (MME 50) e ela subindo
-    f1 = fech1h[-1] > amarela_1h[-1] and amarela_1h[-1] > amarela_1h[-2]
-
-    # Filtro 2: no 15 min, recuou ate a azul (MME 20) nos ultimos candles
-    f2 = any(
-        c15[-i]["l"] <= azul[-i] for i in range(1, CANDLES_RECUO + 1)
-    )
-
-    # Filtro 3: candle verde fechado acima da azul
-    verde = ult["c"] > ult["o"]
-    f3 = verde and ult["c"] > azul[-1]
-
-    # Regra de ouro: pavio de cima nao pode ser maior que o corpo
     corpo = abs(ult["c"] - ult["o"])
-    pavio_cima = ult["h"] - max(ult["c"], ult["o"])
-    pavio_ok = pavio_cima <= corpo
 
-    # Stop e alvo
-    minima = min(c["l"] for c in c15[-CANDLES_STOP:])
-    stop = minima * (1 - FOLGA_STOP_PCT / 100)
-    dist_pct = (preco - stop) / preco * 100
-    stop_ok = 0 < dist_pct <= STOP_MAX_PCT
-    alvo = preco + ALVO_X * (preco - stop)
+    if lado == "compra":
+        # 1: no 1h, preco acima da amarela (MME 50) e ela subindo
+        f1 = fech1h[-1] > amarela_1h[-1] and amarela_1h[-1] > amarela_1h[-2]
+        # 2: no 15 min, recuou ate a azul (MME 20)
+        f2 = any(c15[-i]["l"] <= azul[-i] for i in range(1, CANDLES_RECUO + 1))
+        # 3: candle verde fechado acima da azul
+        f3 = ult["c"] > ult["o"] and ult["c"] > azul[-1]
+        # pavio de cima nao pode ser maior que o corpo
+        pavio_ok = (ult["h"] - max(ult["c"], ult["o"])) <= corpo
+        minima = min(c["l"] for c in c15[-CANDLES_STOP:])
+        stop = minima * (1 - FOLGA_STOP_PCT / 100)
+        dist_pct = (preco - stop) / preco * 100
+        alvo = preco + ALVO_X * (preco - stop)
+    else:
+        # ESPELHO
+        # 1: no 1h, preco abaixo da amarela e ela caindo
+        f1 = fech1h[-1] < amarela_1h[-1] and amarela_1h[-1] < amarela_1h[-2]
+        # 2: no 15 min, repicou (subiu) ate a azul
+        f2 = any(c15[-i]["h"] >= azul[-i] for i in range(1, CANDLES_RECUO + 1))
+        # 3: candle vermelho fechado abaixo da azul
+        f3 = ult["c"] < ult["o"] and ult["c"] < azul[-1]
+        # pavio de baixo nao pode ser maior que o corpo (compradores reagindo)
+        pavio_ok = (min(ult["c"], ult["o"]) - ult["l"]) <= corpo
+        maxima = max(c["h"] for c in c15[-CANDLES_STOP:])
+        stop = maxima * (1 + FOLGA_STOP_PCT / 100)
+        dist_pct = (stop - preco) / preco * 100
+        alvo = preco - ALVO_X * (stop - preco)
 
     return {
+        "lado": lado,
         "candle": ult["abre"],
         "preco": preco,
         "azul": azul[-1],
@@ -189,7 +202,7 @@ def analisar(c1h, c15):
         "stop": stop,
         "alvo": alvo,
         "dist_pct": dist_pct,
-        "stop_ok": stop_ok,
+        "stop_ok": 0 < dist_pct <= STOP_MAX_PCT,
     }
 
 
@@ -198,13 +211,19 @@ def sn(v):
 
 
 def painel(a, janela):
+    if a.get("lado") == "venda":
+        t1, t2, t3, tp = ("1h abaixo da amarela, caindo", "Repicou até a azul",
+                          "Vermelho abaixo da azul", "Pavio de baixo limpo")
+    else:
+        t1, t2, t3, tp = ("1h acima da amarela, subindo", "Recuou até a azul",
+                          "Verde acima da azul", "Pavio de cima limpo")
     return (
-        f"1. 1h acima da amarela, subindo: {sn(a['f1'])}\n"
-        f"2. Recuou até a azul: {sn(a['f2'])}\n"
-        f"3. Verde acima da azul: {sn(a['f3'])}\n"
-        f"Pavio de cima limpo: {sn(a['pavio_ok'])}\n"
+        f"1. {t1}: {sn(a['f1'])}\n"
+        f"2. {t2}: {sn(a['f2'])}\n"
+        f"3. {t3}: {sn(a['f3'])}\n"
+        f"{tp}: {sn(a['pavio_ok'])}\n"
         f"Stop até {STOP_MAX_PCT:g}%: {a['dist_pct']:.2f}% {'✅' if a['stop_ok'] else '❌'}\n"
-        f"Janela 20h–22h30: {sn(janela)}"
+        + (f"Janela 20h–22h30: {sn(janela)}" if USAR_JANELA else "Janela: desligada (qualquer hora)")
     )
 
 
@@ -315,11 +334,15 @@ def analisar_par(par):
     c15 = baixar_candles(par, "15m")
     if len(c1h) < 60 or len(c15) < 60:
         return None  # moeda nova demais, sem historico
-    a = analisar(c1h, c15)
-    a["par"] = par
-    a["hora"] = datetime.fromtimestamp(a["candle"] / 1000, BRASILIA) + timedelta(minutes=15)
-    a["janela"] = na_janela(a["hora"])
-    a["sinal"] = a["f1"] and a["f2"] and a["f3"] and a["pavio_ok"] and a["stop_ok"]
+    def completar(a):
+        a["par"] = par
+        a["hora"] = datetime.fromtimestamp(a["candle"] / 1000, BRASILIA) + timedelta(minutes=15)
+        a["janela"] = na_janela(a["hora"])
+        a["sinal"] = a["f1"] and a["f2"] and a["f3"] and a["pavio_ok"] and a["stop_ok"]
+        return a
+
+    a = completar(analisar(c1h, c15, "compra"))
+    a["venda"] = completar(analisar(c1h, c15, "venda")) if OLHAR_VENDA else None
     return a
 
 
@@ -379,6 +402,11 @@ def rodar_uma_vez(teste=False):
         texto += f"\nPares com os 3 filtros SIM agora: {len(sinais)}"
         if sinais:
             texto += " (" + ", ".join(nome(a["par"]) for a in sinais[:30]) + ")"
+        if OLHAR_VENDA:
+            vendas = [a["venda"] for a in resultados if a.get("venda") and a["venda"]["sinal"]]
+            texto += f"\nPares com sinal de VENDA (espelho) agora: {len(vendas)}"
+            if vendas:
+                texto += " (" + ", ".join(nome(v["par"]) for v in vendas[:30]) + ")"
         enviar_telegram(texto + "\n\nO robô tá funcionando! 👍")
         return
 
@@ -410,6 +438,15 @@ def rodar_uma_vez(teste=False):
             estudo.append(a)
             anotar_diario(a["par"], a, a["hora"], "estudo")
 
+    vendas = []
+    for a in resultados:
+        v = a.get("venda")
+        if not v or not v["sinal"] or avisados.get(a["par"] + ":venda") == v["candle"]:
+            continue
+        avisados[a["par"] + ":venda"] = v["candle"]
+        vendas.append(v)
+        anotar_diario(v["par"], v, v["hora"], "estudo-venda")
+
     if estudo:
         hora = estudo[0]["hora"]
         enviar_em_partes(
@@ -417,6 +454,15 @@ def rodar_uma_vez(teste=False):
             [linha_estudo(a) for a in estudo],
             "\nFase 1 = só BTC, na janela das 20h às 22h30.\n"
             "Moeda pequena dá muito sinal falso: olhe o BTC primeiro.",
+        )
+
+    if vendas:
+        hora = vendas[0]["hora"]
+        enviar_em_partes(
+            f"📉 Sinais de VENDA (espelho) – só ESTUDO, NÃO operar\nCandle das {hora:%H:%M} (Brasília) – {len(vendas)} par(es)\n\n",
+            [linha_estudo(v) for v in vendas],
+            "\nNa venda o stop fica ACIMA e o alvo ABAIXO da entrada.\n"
+            "Em spot não dá pra vender a descoberto: isso aqui é só pra aprender.",
         )
 
     salvar_estado(estado)
