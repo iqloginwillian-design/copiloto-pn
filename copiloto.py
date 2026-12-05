@@ -208,11 +208,38 @@ def painel(a, janela):
     )
 
 
+CHAT_DESCOBERTO = None
+
+
+def _chamar_telegram(token, metodo, dados=None):
+    url = f"https://api.telegram.org/bot{token}/{metodo}"
+    corpo = urllib.parse.urlencode(dados).encode() if dados else None
+    try:
+        with urllib.request.urlopen(url, data=corpo, timeout=15) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        resposta = e.read().decode(errors="replace")
+        return {"ok": False, "error_code": e.code, "description": resposta}
+
+
+def descobrir_chat(token):
+    """Procura o Id de quem mandou mensagem pro robo (a pessoa, nao outro robo)."""
+    r = _chamar_telegram(token, "getUpdates")
+    for upd in reversed(r.get("result", []) if r.get("ok") else []):
+        msg = upd.get("message") or upd.get("edited_message") or {}
+        quem = msg.get("from", {})
+        chat = msg.get("chat", {})
+        if chat.get("type") == "private" and not quem.get("is_bot"):
+            return str(chat["id"])
+    return None
+
+
 def enviar_telegram(texto):
+    global CHAT_DESCOBERTO
     token = os.environ.get("TELEGRAM_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat:
-        print("Sem TELEGRAM_TOKEN / TELEGRAM_CHAT_ID. Mensagem seria:\n" + texto)
+    chat = CHAT_DESCOBERTO or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token:
+        print("Sem TELEGRAM_TOKEN. Mensagem seria:\n" + texto)
         return
     partes = token.split(":")
     if len(partes) != 2 or not partes[0].isdigit() or len(partes[1]) < 30 or " " in token:
@@ -221,20 +248,31 @@ def enviar_telegram(texto):
             "Ela deve ser so o codigo: numeros, dois-pontos e letras, sem espaco "
             "e sem o resto da mensagem do BotFather."
         )
-    dados = urllib.parse.urlencode({"chat_id": chat, "text": texto}).encode()
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    try:
-        with urllib.request.urlopen(url, data=dados, timeout=15) as r:
-            r.read()
-    except urllib.error.HTTPError as e:
-        resposta = e.read().decode(errors="replace")
-        dicas = {
-            401: "a senha do robo (TELEGRAM_TOKEN) esta errada.",
-            404: "a senha do robo (TELEGRAM_TOKEN) esta errada ou incompleta.",
-            400: "o Id (TELEGRAM_CHAT_ID) esta errado, ou voce ainda nao deu Start no seu robo.",
-            403: "voce bloqueou o robo ou nao deu Start nele.",
-        }
-        raise RuntimeError(f"Telegram recusou ({e.code}): {dicas.get(e.code, '')} Resposta: {resposta}")
+    r = {"ok": False, "error_code": 400}
+    if chat:
+        r = _chamar_telegram(token, "sendMessage", {"chat_id": chat, "text": texto})
+    if r.get("ok"):
+        return
+    codigo = r.get("error_code")
+    if codigo in (400, 403):
+        # Id errado ou de outro robo: o robo tenta descobrir o seu Id sozinho
+        certo = descobrir_chat(token)
+        if certo and certo != chat:
+            print(f"*** ATENCAO: o seu Id certo e {certo}. Troque o TELEGRAM_CHAT_ID no cofre por esse numero. ***")
+            CHAT_DESCOBERTO = certo
+            r = _chamar_telegram(token, "sendMessage", {
+                "chat_id": certo,
+                "text": texto + f"\n\n(Aviso: o seu Id certo é {certo}. Troque o TELEGRAM_CHAT_ID no cofre do GitHub.)",
+            })
+            if r.get("ok"):
+                return
+    dicas = {
+        401: "a senha do robo (TELEGRAM_TOKEN) esta errada.",
+        404: "a senha do robo (TELEGRAM_TOKEN) esta errada ou incompleta.",
+        400: "o Id (TELEGRAM_CHAT_ID) esta errado. Mande um 'oi' pro seu robo no Telegram e rode de novo.",
+        403: "o Id (TELEGRAM_CHAT_ID) nao e o seu, ou voce nao deu Start no robo. Mande um 'oi' pro seu robo no Telegram e rode de novo.",
+    }
+    raise RuntimeError(f"Telegram recusou ({codigo}): {dicas.get(codigo, '')} Resposta: {r.get('description')}")
 
 
 def ler_estado():
