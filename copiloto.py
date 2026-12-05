@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -59,7 +60,7 @@ ENDERECOS = [
 def baixar_candles(par, intervalo, quantidade=300):
     erros = []
     for base in ENDERECOS:
-        url = f"{base}/api/v3/klines?symbol={par}&interval={intervalo}&limit={quantidade}"
+        url = f"{base}/api/v3/klines?symbol={urllib.parse.quote(par)}&interval={intervalo}&limit={quantidade}"
         try:
             with urllib.request.urlopen(url, timeout=15) as r:
                 dados = json.loads(r.read().decode())
@@ -213,10 +214,27 @@ def enviar_telegram(texto):
     if not token or not chat:
         print("Sem TELEGRAM_TOKEN / TELEGRAM_CHAT_ID. Mensagem seria:\n" + texto)
         return
+    partes = token.split(":")
+    if len(partes) != 2 or not partes[0].isdigit() or len(partes[1]) < 30 or " " in token:
+        raise RuntimeError(
+            "A senha do robo (TELEGRAM_TOKEN) nao esta no formato certo. "
+            "Ela deve ser so o codigo: numeros, dois-pontos e letras, sem espaco "
+            "e sem o resto da mensagem do BotFather."
+        )
     dados = urllib.parse.urlencode({"chat_id": chat, "text": texto}).encode()
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    with urllib.request.urlopen(url, data=dados, timeout=15) as r:
-        r.read()
+    try:
+        with urllib.request.urlopen(url, data=dados, timeout=15) as r:
+            r.read()
+    except urllib.error.HTTPError as e:
+        resposta = e.read().decode(errors="replace")
+        dicas = {
+            401: "a senha do robo (TELEGRAM_TOKEN) esta errada.",
+            404: "a senha do robo (TELEGRAM_TOKEN) esta errada ou incompleta.",
+            400: "o Id (TELEGRAM_CHAT_ID) esta errado, ou voce ainda nao deu Start no seu robo.",
+            403: "voce bloqueou o robo ou nao deu Start nele.",
+        }
+        raise RuntimeError(f"Telegram recusou ({e.code}): {dicas.get(e.code, '')} Resposta: {resposta}")
 
 
 def ler_estado():
