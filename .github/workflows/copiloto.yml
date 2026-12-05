@@ -4,7 +4,15 @@ on:
   schedule:
     # a cada 15 minutos, logo depois do fechamento do candle
     - cron: "1,16,31,46 * * * *"
-  workflow_dispatch: # botao "Run workflow" = manda um teste no Telegram
+  workflow_dispatch: # botao "Run workflow"
+    inputs:
+      modo:
+        description: "teste = painel agora | backtest = estrategia nos ultimos 30 dias"
+        type: choice
+        options:
+          - teste
+          - backtest
+        default: teste
 
 permissions:
   contents: write
@@ -16,19 +24,31 @@ concurrency:
 jobs:
   rodar:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar a biblioteca de graficos
+        run: pip install --quiet matplotlib
+
       - name: Conferir os filtros
-        run: python3 copiloto.py
+        run: python copiloto.py
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODO: ${{ github.event.inputs.modo }}
 
       - name: Salvar o diario
         run: |
           git config user.name "copiloto-bot"
           git config user.email "copiloto-bot@users.noreply.github.com"
           git add -A
-          git diff --cached --quiet || (git commit -m "Diario do copiloto" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "Diario do copiloto"
+            git pull --rebase --quiet || true
+            git push
+          fi
