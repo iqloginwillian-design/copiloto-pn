@@ -13,6 +13,7 @@
 import csv
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -47,6 +48,7 @@ CANDLES_STOP = 5            # stop abaixo da minima desses ultimos candles
 FOLGA_STOP_PCT = 0.1        # folguinha abaixo da minima
 LEITURAS_JUNTAS = 8         # quantos pares le ao mesmo tempo
 # Imagens
+TOP_SINAIS = 5              # manda so as 5 melhores oportunidades de cada rodada
 MAX_IMAGENS = 5             # no maximo 5 graficos por rodada (BTC primeiro, depois maior volume)
 CANDLES_NA_IMAGEM = 80      # quantos candles de 15 min aparecem no grafico
 # Backtest
@@ -57,7 +59,10 @@ MAX_CANDLES_OPERACAO = 96   # se nao bater stop nem alvo em 24h, sai no preco
 TAXA_IDA_VOLTA_PCT = 0.2    # taxa da Binance (0,1% pra entrar + 0,1% pra sair)
 # moedas que nao fazem sentido (estaveis, atreladas ao dolar/euro, ouro)
 FORA = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "PAX", "EUR", "AEUR",
-        "USDE", "USD1", "RLUSD", "XUSD", "BFUSD", "EURI", "PAXG", "GBP", "TRY", "BRL"}
+        "USDE", "USD1", "RLUSD", "XUSD", "BFUSD", "EURI", "PAXG", "GBP", "TRY", "BRL",
+        "U", "USDS", "PYUSD", "USDD", "FRAX", "LUSD", "GUSD", "USTC", "EURC", "XAUT"}
+# Moeda que quase nao mexe (stablecoin nova que a lista nao conhece) tambem fica de fora:
+STOP_MIN_PCT = 0.3          # stop menor que isso = moeda parada, sinal nao serve
 # -------------------------------------------------
 
 BRASILIA = timezone(timedelta(hours=-3))
@@ -65,6 +70,7 @@ PASTA = os.path.dirname(os.path.abspath(__file__))
 ARQ_ESTADO = os.path.join(PASTA, "estado.json")
 ARQ_DIARIO = os.path.join(PASTA, "diario.csv")
 ARQ_BACKTEST = os.path.join(PASTA, "backtest.csv")
+ARQ_NOTAS = os.path.join(PASTA, "notas.csv")
 MS_15M = 15 * 60 * 1000
 MS_1H = 60 * 60 * 1000
 
@@ -250,7 +256,7 @@ def avaliar(ctx, i, lado="compra"):
         dist_pct = (stop - preco) / preco * 100
         alvo = preco - ALVO_X * (stop - preco)
 
-    stop_ok = 0 < dist_pct <= STOP_MAX_PCT
+    stop_ok = STOP_MIN_PCT <= dist_pct <= STOP_MAX_PCT
     return {
         "lado": lado, "i": i, "candle": ult["abre"], "preco": preco,
         "azul": azul[i], "amarela_15": ctx["amarela_15"][i], "amarela_1h": ama[j],
@@ -284,6 +290,97 @@ def painel(a, janela):
         f"Stop até {STOP_MAX_PCT:g}%: {a['dist_pct']:.2f}% {'✅' if a['stop_ok'] else '❌'}\n"
         + (f"Janela 20h–22h30: {sn(janela)}" if USAR_JANELA else "Janela: desligada (qualquer hora)")
     )
+
+
+# ============================================================
+# Nota de 0 a 10 (pra separar as melhores oportunidades)
+# ============================================================
+
+def _faixa(x, ruim, bom):
+    """0 quando x <= ruim, 1 quando x >= bom, reto no meio."""
+    if bom == ruim:
+        return 1.0
+    return max(0.0, min(1.0, (x - ruim) / (bom - ruim)))
+
+
+def dar_nota(a, vol24h):
+    """Nota 0-10 de um sinal que ja passou nos filtros. Quanto maior, melhor.
+    Pesos: tendencia 1h (2,5) | medias abertas, sem lateral (2) | candle (2) |
+           volume do candle (1,5) | stop (1) | liquidez da moeda (1)."""
+    ctx, i = a["ctx"], a["i"]
+    c15, azul, ama15 = ctx["c15"], ctx["azul"], ctx["amarela_15"]
+    j = ctx["idx1h"][i]
+    ama1h, f1h = ctx["amarela_1h"], ctx["f1h"]
+    venda = a["lado"] == "venda"
+    sinal = -1 if venda else 1
+    p = a["preco"]
+    det = {}
+
+    # 1) Tendencia no 1h: amarela inclinada (ultimas 5 horas) e preco longe dela
+    k = max(0, j - 5)
+    incl = sinal * (ama1h[j] - ama1h[k]) / ama1h[k] * 100 if ama1h[k] else 0
+    dist1h = sinal * (f1h[j] - ama1h[j]) / ama1h[j] * 100
+    det["tendencia"] = 2.5 * (0.6 * _faixa(incl, 0, 1.5) + 0.4 * _faixa(dist1h, 0, 3))
+
+    # 2) Medias abertas no 15 min (coladas = mercado de lado = ruim, licao 8)
+    abertura = sinal * (azul[i] - ama15[i]) / p * 100 if ama15[i] else 0
+    m = max(0, i - 8)
+    incl_azul = sinal * (azul[i] - azul[m]) / azul[m] * 100 if azul[m] else 0
+    det["sem_lateral"] = 2.0 * (0.6 * _faixa(abertura, 0, 1.2) + 0.4 * _faixa(incl_azul, 0, 1))
+
+    # 3) Candle de confirmacao: corpo grande, pavio contra pequeno
+    c = c15[i]
+    tam = c["h"] - c["l"]
+    corpo = abs(c["c"] - c["o"])
+    pavio_contra = (c["h"] - max(c["c"], c["o"])) if not venda else (min(c["c"], c["o"]) - c["l"])
+    if tam > 0:
+        det["candle"] = 2.0 * (0.6 * (corpo / tam) + 0.4 * (1 - pavio_contra / tam))
+    else:
+        det["candle"] = 0.0
+
+    # 4) Volume do candle comparado com a media dos 20 anteriores (licao 7)
+    ant = [x["v"] for x in c15[max(0, i - 20):i]]
+    media_v = sum(ant) / len(ant) if ant else 0
+    rel_v = c["v"] / media_v if media_v else 0
+    det["volume"] = 1.5 * _faixa(rel_v, 0.8, 2.0)
+
+    # 5) Stop: ideal entre 0,5% e 1,5%. Muito curto = ruido, perto de 2% = caro
+    d = a["dist_pct"]
+    if d < 0.5:
+        det["stop"] = 1.0 * _faixa(d, 0.15, 0.5)
+    else:
+        det["stop"] = 1.0 * (1 - _faixa(d, 1.5, STOP_MAX_PCT) * 0.7)
+
+    # 6) Liquidez: moeda pequena da muito sinal falso
+    det["liquidez"] = 1.0 * _faixa(math.log10(max(vol24h, 1)), 6, 8)  # US$ 1 mi -> 100 mi
+
+    a["nota_det"] = det
+    a["vol_rel"] = rel_v
+    a["nota"] = round(sum(det.values()), 1)
+    return a["nota"]
+
+
+def motivos(a):
+    """Explica a nota em poucas palavras."""
+    det, bons, ruins = a["nota_det"], [], []
+    regras = [("tendencia", 2.5, "tendência forte no 1h", "tendência fraca no 1h"),
+              ("sem_lateral", 2.0, "médias abertas", "médias coladas (lateral)"),
+              ("candle", 2.0, "candle forte", "candle fraco"),
+              ("volume", 1.5, f"volume {a['vol_rel']:.1f}x a média", "volume baixo"),
+              ("stop", 1.0, "stop bom", "stop ruim"),
+              ("liquidez", 1.0, "moeda líquida", "moeda pequena")]
+    for chave, peso, bom, ruim in regras:
+        r = det[chave] / peso
+        if r >= 0.7:
+            bons.append(bom)
+        elif r <= 0.3:
+            ruins.append(ruim)
+    txt = ""
+    if bons:
+        txt += "👍 " + ", ".join(bons)
+    if ruins:
+        txt += ("\n" if txt else "") + "👎 " + ", ".join(ruins)
+    return txt
 
 
 # ============================================================
@@ -515,7 +612,7 @@ def salvar_estado(estado):
 
 
 def num_csv(v):
-    return f"{v:.4f}" if v < 10 else f"{v:.2f}"
+    return f"{v:.{casas(v)}f}"
 
 
 def anotar_diario(par, a, hora, tipo):
@@ -535,8 +632,33 @@ def nome(par):
     return par.replace("USDT", "")
 
 
+def anotar_notas(sinais):
+    """Guarda a nota de cada sinal, pra depois ver se nota alta ganha mais."""
+    novo = not os.path.exists(ARQ_NOTAS)
+    with open(ARQ_NOTAS, "a", newline="") as f:
+        w = csv.writer(f)
+        if novo:
+            w.writerow(["data_hora_brasilia", "par", "lado", "nota", "preco", "stop", "alvo", "stop_pct"])
+        for a in sinais:
+            w.writerow([a["hora"].strftime("%d/%m/%Y %H:%M"), a["par"], a["lado"], f"{a['nota']:.1f}",
+                        num_csv(a["preco"]), num_csv(a["stop"]), num_csv(a["alvo"]), f"{a['dist_pct']:.2f}"])
+
+
+def casas(v):
+    """Quantas casas depois da virgula: moeda barata precisa de mais casas.
+    Mostra sempre pelo menos 5 algarismos que importam (ex.: 0.0074812)."""
+    v = abs(v)
+    if v >= 10:
+        return 2
+    if v >= 1:
+        return 4
+    if v == 0:
+        return 4
+    return min(12, -int(math.floor(math.log10(v))) + 4)
+
+
 def preco_fmt(v):
-    return f"{v:,.4f}" if v < 10 else f"{v:,.2f}"
+    return f"{v:,.{casas(v)}f}"
 
 
 # ============================================================
@@ -600,6 +722,16 @@ def legenda_sinal(a, tipo):
         f"{seta} – {nome(a['par'])} – {tipo}\n"
         f"Candle fechado às {a['hora']:%H:%M} (Brasília)\n"
         f"Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
+        f"Alvo {preco_fmt(a['alvo'])}"
+        + (f"\nNota {a['nota']:.1f}/10\n{motivos(a)}" if "nota" in a else "")
+    )
+
+
+def linha_ranking(pos, a):
+    lado = "🟢 COMPRA" if a["lado"] == "compra" else "📉 VENDA"
+    return (
+        f"{pos}. {nome(a['par'])} – {lado} – nota {a['nota']:.1f}\n"
+        f"   Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
         f"Alvo {preco_fmt(a['alvo'])}"
     )
 
@@ -677,36 +809,37 @@ def rodar_uma_vez(teste=False):
         anotar_diario(v["par"], v, v["hora"], "estudo-venda")
         novos.append((v, "só estudo"))
 
-    if estudo:
-        hora = estudo[0]["hora"]
-        enviar_em_partes(
-            f"📚 Sinais para ESTUDO – NÃO operar\nCandle das {hora:%H:%M} (Brasília) – {len(estudo)} par(es)\n\n",
-            [linha_estudo(a) for a in estudo],
-            "\nFase 1 = só BTC.\n"
-            "Moeda pequena dá muito sinal falso: olhe o BTC primeiro.",
-        )
-
-    if vendas:
-        hora = vendas[0]["hora"]
-        enviar_em_partes(
-            f"📉 Sinais de VENDA (espelho) – só ESTUDO, NÃO operar\nCandle das {hora:%H:%M} (Brasília) – {len(vendas)} par(es)\n\n",
-            [linha_estudo(v) for v in vendas],
-            "\nNa venda o stop fica ACIMA e o alvo ABAIXO da entrada.\n"
-            "Em spot não dá pra vender a descoberto: isso aqui é só pra aprender.",
-        )
-
-    # Imagens: no maximo MAX_IMAGENS, BTC primeiro, depois as de maior volume
-    if novos and MAX_IMAGENS:
-        vol = volumes_24h() if len(novos) > 1 else {}
-        novos.sort(key=lambda x: (x[0]["par"] != "BTCUSDT", -vol.get(x[0]["par"], 0)))
+    # ---- RANKING: so as melhores oportunidades, com nota de 0 a 10 ----
+    if novos:
+        vol = volumes_24h()
+        for s, _ in novos:
+            dar_nota(s, vol.get(s["par"], 0))
+        anotar_notas([s for s, _ in novos])
+        # BTC de ENTRADA ja foi avisado acima; o ranking fica com o resto
+        candidatos = [(s, t) for s, t in novos if t != "ENTRADA"]
+        candidatos.sort(key=lambda x: -x[0]["nota"])
+        top = candidatos[:TOP_SINAIS]
+        if top:
+            hora = top[0][0]["hora"]
+            total = len(candidatos)
+            texto = (f"🏆 As {len(top)} melhores de {total} sinal(is) – só ESTUDO, NÃO operar\n"
+                     f"Candle das {hora:%H:%M} (Brasília)\n\n"
+                     + "\n\n".join(linha_ranking(n + 1, s) for n, (s, _) in enumerate(top)))
+            if total > len(top):
+                texto += f"\n\n(+{total - len(top)} sinais com nota menor ficaram de fora)"
+            texto += ("\n\nNota maior = mais filtros fortes. Não é garantia.\n"
+                      "Confira no gráfico. Fase 1 = só BTC, no simulado.")
+            enviar_telegram(texto)
+        # fotos: BTC de entrada (se tiver) + as melhores do ranking
+        fotos = [(s, t) for s, t in novos if t == "ENTRADA"] + top
         lista = []
-        for s, tipo in novos[:MAX_IMAGENS]:
-            titulo = f"{nome(s['par'])} – {'COMPRA' if s['lado'] == 'compra' else 'VENDA (espelho)'} – 15 min"
+        for s, tipo in fotos[:MAX_IMAGENS + 1]:
+            titulo = (f"{nome(s['par'])} – {'COMPRA' if s['lado'] == 'compra' else 'VENDA (espelho)'}"
+                      f" – 15 min – nota {s['nota']:.1f}")
             lista.append((lambda s=s, titulo=titulo: grafico_ao_vivo(s, s["ctx"], titulo),
                           legenda_sinal(s, tipo)))
-        if len(novos) > MAX_IMAGENS:
-            lista[-1] = (lista[-1][0], lista[-1][1] + f"\n(+{len(novos) - MAX_IMAGENS} sinais sem imagem nesta rodada)")
-        enviar_imagens(lista)
+        if MAX_IMAGENS:
+            enviar_imagens(lista)
 
     salvar_estado(estado)
 
