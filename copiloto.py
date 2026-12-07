@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 PARES = "TODOS"
 # Filtro de volume: so as moedas mais negociadas nas ultimas 24 horas.
 # 0 = sem filtro (todas).
-TOP_VOLUME = 0
+TOP_VOLUME = 50              # so as 50 moedas mais negociadas em USDT (0 = todas)
 # Fase 1 = so BTC. Sinal nos outros chega como "estudo".
 # Quando quiser operar outro par, e so colocar ele aqui.
 PARES_OPERAVEIS = ["BTCUSDT"]
@@ -49,6 +49,9 @@ FOLGA_STOP_PCT = 0.1        # folguinha abaixo da minima
 LEITURAS_JUNTAS = 8         # quantos pares le ao mesmo tempo
 # Imagens
 TOP_SINAIS = 5              # manda so as 5 melhores oportunidades de cada rodada
+NOTA_MINIMA = 6.0           # abaixo disso o sinal nao vai pro Telegram (so fica no notas.csv)
+HORAS_SEM_REPETIR = 4       # depois de avisar uma moeda, ela fica 4h sem voltar
+PARADA_MAX_PCT = 30         # se mais de 30% dos ultimos 20 candles forem "tracinho", a moeda esta parada
 MAX_IMAGENS = 5             # no maximo 5 graficos por rodada (BTC primeiro, depois maior volume)
 CANDLES_NA_IMAGEM = 80      # quantos candles de 15 min aparecem no grafico
 # Backtest
@@ -257,12 +260,20 @@ def avaliar(ctx, i, lado="compra"):
         alvo = preco - ALVO_X * (stop - preco)
 
     stop_ok = STOP_MIN_PCT <= dist_pct <= STOP_MAX_PCT
+    a15 = ctx["amarela_15"][i]
+    if a15 is None:
+        medias_ok = False
+    elif lado == "compra":
+        medias_ok = azul[i] > a15   # compra: azul acima da amarela no 15 min
+    else:
+        medias_ok = azul[i] < a15   # venda: azul abaixo da amarela no 15 min
     return {
         "lado": lado, "i": i, "candle": ult["abre"], "preco": preco,
         "azul": azul[i], "amarela_15": ctx["amarela_15"][i], "amarela_1h": ama[j],
         "f1": f1, "f2": f2, "f3": f3, "pavio_ok": pavio_ok,
         "stop": stop, "alvo": alvo, "dist_pct": dist_pct, "stop_ok": stop_ok,
-        "sinal": f1 and f2 and f3 and pavio_ok and stop_ok,
+        "medias_ok": medias_ok,
+        "sinal": f1 and f2 and f3 and pavio_ok and stop_ok and medias_ok,
     }
 
 
@@ -287,6 +298,7 @@ def painel(a, janela):
         f"2. {t2}: {sn(a['f2'])}\n"
         f"3. {t3}: {sn(a['f3'])}\n"
         f"{tp}: {sn(a['pavio_ok'])}\n"
+        f"Médias do 15 min na ordem certa: {sn(a.get('medias_ok', True))}\n"
         f"Stop até {STOP_MAX_PCT:g}%: {a['dist_pct']:.2f}% {'✅' if a['stop_ok'] else '❌'}\n"
         + (f"Janela 20h–22h30: {sn(janela)}" if USAR_JANELA else "Janela: desligada (qualquer hora)")
     )
@@ -665,12 +677,21 @@ def preco_fmt(v):
 # Robo ao vivo
 # ============================================================
 
+def moeda_parada(c15, n=20):
+    """True se muitos dos ultimos candles forem 'tracinho' (sem movimento ou sem volume)."""
+    ult = c15[-n:]
+    parados = sum(1 for c in ult if c["h"] <= c["l"] or c["v"] <= 0)
+    return parados * 100 > PARADA_MAX_PCT * len(ult)
+
+
 def analisar_par(par):
     """Le um par e devolve o resultado (ou None se nao tiver historico suficiente)."""
     c1h = baixar_candles(par, "1h")
     c15 = baixar_candles(par, "15m")
     if len(c1h) < 60 or len(c15) < 60:
         return None  # moeda nova demais, sem historico
+    if moeda_parada(c15):
+        return None  # quase nao mexe (ex.: token de acao com a bolsa fechada)
     ctx = preparar(c1h, c15)
     i = len(c15) - 1
 
@@ -774,6 +795,16 @@ def rodar_uma_vez(teste=False):
         avisados = {}
     estado["ultimo_aviso"] = avisados
 
+    ultimo_par = estado.get("ultimo_par")
+    if not isinstance(ultimo_par, dict):
+        ultimo_par = {}
+    estado["ultimo_par"] = ultimo_par
+    agora_ms = time.time() * 1000
+    limite_ms = HORAS_SEM_REPETIR * 3600 * 1000
+
+    def recente(par):
+        return agora_ms - ultimo_par.get(par, 0) < limite_ms
+
     novos = []  # (sinal, tipo) que foram avisados agora -> candidatos a imagem
     estudo = []
     for a in resultados:
@@ -794,6 +825,8 @@ def rodar_uma_vez(teste=False):
             )
             anotar_diario(a["par"], a, a["hora"], "entrada")
             novos.append((a, "ENTRADA"))
+        elif recente(a["par"]):
+            continue
         elif AVISAR_FORA_DA_JANELA or a["par"] not in PARES_OPERAVEIS:
             estudo.append(a)
             anotar_diario(a["par"], a, a["hora"], "estudo")
@@ -805,6 +838,8 @@ def rodar_uma_vez(teste=False):
         if not v or not v["sinal"] or avisados.get(a["par"] + ":venda") == v["candle"]:
             continue
         avisados[a["par"] + ":venda"] = v["candle"]
+        if recente(a["par"]):
+            continue
         vendas.append(v)
         anotar_diario(v["par"], v, v["hora"], "estudo-venda")
         novos.append((v, "só estudo"))
@@ -816,9 +851,11 @@ def rodar_uma_vez(teste=False):
             dar_nota(s, vol.get(s["par"], 0))
         anotar_notas([s for s, _ in novos])
         # BTC de ENTRADA ja foi avisado acima; o ranking fica com o resto
-        candidatos = [(s, t) for s, t in novos if t != "ENTRADA"]
+        candidatos = [(s, t) for s, t in novos if t != "ENTRADA" and s["nota"] >= NOTA_MINIMA]
         candidatos.sort(key=lambda x: -x[0]["nota"])
         top = candidatos[:TOP_SINAIS]
+        for s_, _ in top:
+            ultimo_par[s_["par"]] = agora_ms  # fica 4h sem voltar
         if top:
             hora = top[0][0]["hora"]
             total = len(candidatos)
