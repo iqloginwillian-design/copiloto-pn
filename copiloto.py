@@ -1476,7 +1476,8 @@ def loop():
         except Exception as e:
             print("Erro:", e)
 
-if name == "main":
+
+if __name__ == "__main__":
     modo = os.environ.get("MODO", "").strip().lower()
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     if "--loop" in sys.argv:
@@ -1485,6 +1486,7 @@ if name == "main":
         rodar_backtest_filtros()
     elif "--backtest" in sys.argv or (manual and modo == "backtest"):
         rodar_backtest()
+        # depois do backtest normal, ja roda o de filtros
         try:
             rodar_backtest_filtros()
         except Exception as e:
