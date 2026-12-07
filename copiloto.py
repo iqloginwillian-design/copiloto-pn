@@ -8,7 +8,8 @@
 #              Botao "Run workflow": modo "teste" ou "backtest".
 #   No notebook: python copiloto.py --loop      (fica ligado, roda a cada 15 min)
 #                python copiloto.py --teste     (manda o painel atual no Telegram)
-#                python copiloto.py --backtest  (testa a estrategia no passado)
+#                python copiloto.py --backtest  (testa a estrategia no passado + backtest de filtros)
+#                python copiloto.py --filtros   (so o backtest de filtros)
 
 import csv
 import io
@@ -52,6 +53,20 @@ TOP_SINAIS = 5              # manda so as 5 melhores oportunidades de cada rodad
 NOTA_MINIMA = 6.0           # abaixo disso o sinal nao vai pro Telegram (so fica no notas.csv)
 HORAS_SEM_REPETIR = 4       # depois de avisar uma moeda, ela fica 4h sem voltar
 PARADA_MAX_PCT = 30         # se mais de 30% dos ultimos 20 candles forem "tracinho", a moeda esta parada
+VALIDO_MINUTOS = 15         # da pra entrar ate 15 min depois do fechamento do candle do sinal
+#                             depois disso o sinal esta VENCIDO e o robo nao manda
+# Filtros extras (os candidatos). Ficam DESLIGADOS ate o backtest de filtros mostrar que ajudam.
+# Para ligar, coloque o nome aqui, ex.: LIGAR_EXTRAS = {"btc", "espaco"}
+#   "btc"       = BTC como termometro (BTC caindo forte segura compra; subindo forte segura venda)
+#   "forca"     = forca relativa (moeda melhor que o BTC em 24h e volume crescendo)
+#   "espaco"    = espaco ate o alvo (sem topo/fundo recente no caminho)
+#   "inclinada" = amarela do 15 min bem inclinada (deitada = lateral)
+#   "recuo"     = recuo devagar (candles pequenos, volume caindo) + candle de confirmacao forte
+LIGAR_EXTRAS = set()
+BTC_QUEDA_FORTE_PCT = 0.7   # "btc": BTC caiu mais que 0,7% na ultima hora = queda forte
+INCLINACAO_MIN_PCT = 0.2    # "inclinada": amarela do 15 min andou pelo menos 0,2% em 2 horas
+ESPACO_CANDLES = 64         # "espaco": olha topos/fundos das ultimas 16 horas
+ESPACO_ATE = 0.8            # "espaco": topo/fundo antes de 80% do caminho ate o alvo = atrapalha
 MAX_IMAGENS = 5             # no maximo 5 graficos por rodada (BTC primeiro, depois maior volume)
 CANDLES_NA_IMAGEM = 80      # quantos candles de 15 min aparecem no grafico
 # Backtest
@@ -60,6 +75,11 @@ BACKTEST_EXEMPLOS = 5       # 5 que deram certo + 5 que deram errado
 BACKTEST_LEITURAS = 4       # mais devagar, pra Binance nao bloquear
 MAX_CANDLES_OPERACAO = 96   # se nao bater stop nem alvo em 24h, sai no preco
 TAXA_IDA_VOLTA_PCT = 0.2    # taxa da Binance (0,1% pra entrar + 0,1% pra sair)
+# Backtest de filtros (liga e desliga cada filtro, um por vez)
+FILTROS_DIAS = 60           # quantos dias para tras (2 meses)
+FILTROS_UNIVERSO = 100      # testa as 100 maiores, pra comparar "top 50" com "top 100"
+META_OPS_DIA = 2.0          # a melhor combinacao precisa dar pelo menos 2 operacoes por dia
+MIN_OPERACOES = 30          # com menos operacoes que isso o resultado nao vale (pouca amostra)
 # moedas que nao fazem sentido (estaveis, atreladas ao dolar/euro, ouro)
 FORA = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "PAX", "EUR", "AEUR",
         "USDE", "USD1", "RLUSD", "XUSD", "BFUSD", "EURI", "PAXG", "GBP", "TRY", "BRL",
@@ -130,7 +150,9 @@ def baixar_candles(par, intervalo, quantidade=300, fim_ms=None):
     ]
 
 
-def listar_pares():
+def listar_pares(top=None):
+    """top = quantas moedas mais negociadas (None = usa o TOP_VOLUME)."""
+    top = TOP_VOLUME if top is None else top
     if PARES != "TODOS":
         return list(PARES)
     info = baixar_json("/api/v3/exchangeInfo?permissions=SPOT")
@@ -144,10 +166,10 @@ def listar_pares():
             and not base.endswith(("UP", "DOWN", "BULL", "BEAR"))
         ):
             pares.append(s["symbol"])
-    if TOP_VOLUME:
+    if top:
         vol = volumes_24h()
         pares.sort(key=lambda p: vol.get(p, 0), reverse=True)
-        pares = pares[:TOP_VOLUME]
+        pares = pares[:top]
     # BTC sempre entra, e primeiro: ele puxa o mercado
     if "BTCUSDT" in pares:
         pares.remove("BTCUSDT")
@@ -273,6 +295,7 @@ def avaliar(ctx, i, lado="compra"):
         "f1": f1, "f2": f2, "f3": f3, "pavio_ok": pavio_ok,
         "stop": stop, "alvo": alvo, "dist_pct": dist_pct, "stop_ok": stop_ok,
         "medias_ok": medias_ok,
+        "stop_max_ok": dist_pct <= STOP_MAX_PCT, "stop_min_ok": dist_pct >= STOP_MIN_PCT,
         "sinal": f1 and f2 and f3 and pavio_ok and stop_ok and medias_ok,
     }
 
@@ -393,6 +416,101 @@ def motivos(a):
     if ruins:
         txt += ("\n" if txt else "") + "👎 " + ", ".join(ruins)
     return txt
+
+
+# ============================================================
+# Filtros extras (candidatos) - testados no backtest de filtros
+# ============================================================
+
+NOMES_EXTRAS = {
+    "btc": "BTC como termômetro",
+    "forca": "força relativa",
+    "espaco": "espaço até o alvo",
+    "inclinada": "amarela bem inclinada",
+    "recuo": "qualidade do recuo",
+}
+
+
+def mapa_btc(ctx):
+    """Guarda os fechamentos do BTC por horario, pra comparar com as outras moedas."""
+    if ctx is None:
+        return None
+    return {"pos": {c["abre"]: k for k, c in enumerate(ctx["c15"])},
+            "c": [c["c"] for c in ctx["c15"]]}
+
+
+def _variacao_btc(btc, abre, n):
+    k = btc["pos"].get(abre) if btc else None
+    if k is None or k - n < 0:
+        return None
+    return btc["c"][k] / btc["c"][k - n] - 1
+
+
+def extras(ctx, i, lado, a, btc, eh_btc=False):
+    """Confere os 5 filtros candidatos no candle i. Devolve {nome: True/False}."""
+    c15 = ctx["c15"]
+    s = 1 if lado == "compra" else -1
+    ult = c15[i]
+    out = {}
+
+    # (a) BTC como termometro: BTC caindo forte na ultima hora segura compra (e o contrario)
+    vb = None if eh_btc else _variacao_btc(btc, ult["abre"], 4)
+    out["btc"] = vb is None or s * vb * 100 > -BTC_QUEDA_FORTE_PCT
+
+    # (b) forca relativa: moeda melhor que o BTC nas ultimas 24h e volume crescendo
+    if i >= 96:
+        var_moeda = ult["c"] / c15[i - 96]["c"] - 1
+        vb24 = 0.0 if eh_btc else _variacao_btc(btc, ult["abre"], 96)
+        vol_rec = sum(c["v"] for c in c15[i - 15:i + 1])
+        vol_ant = sum(c["v"] for c in c15[i - 31:i - 15])
+        out["forca"] = (vb24 is None or eh_btc or s * (var_moeda - vb24) > 0) and vol_rec > vol_ant
+    else:
+        out["forca"] = False
+
+    # (c) espaco ate o alvo: nenhum topo (compra) / fundo (venda) recente no caminho
+    caminho = abs(a["alvo"] - a["preco"]) * ESPACO_ATE
+    livre = True
+    for j in range(max(3, i - ESPACO_CANDLES), i - 3):
+        viz = c15[j - 3:j + 4]
+        if lado == "compra":
+            nivel = c15[j]["h"]
+            if nivel == max(c["h"] for c in viz) and a["preco"] < nivel < a["preco"] + caminho:
+                livre = False
+                break
+        else:
+            nivel = c15[j]["l"]
+            if nivel == min(c["l"] for c in viz) and a["preco"] - caminho < nivel < a["preco"]:
+                livre = False
+                break
+    out["espaco"] = livre
+
+    # (d) amarela do 15 min bem inclinada (deitada = mercado de lado)
+    ama = ctx["amarela_15"]
+    if i >= 8 and ama[i] is not None and ama[i - 8]:
+        out["inclinada"] = s * (ama[i] - ama[i - 8]) / ama[i - 8] * 100 >= INCLINACAO_MIN_PCT
+    else:
+        out["inclinada"] = False
+
+    # (e) qualidade do recuo: recuo devagar (candles pequenos, volume caindo)
+    #     e candle de confirmacao forte (corpo grande, fecha na ponta, volume acima da media)
+    if i >= 24:
+        rec = c15[i - 3:i]
+        antes = c15[i - 23:i - 3]
+        tam_rec = sum(c["h"] - c["l"] for c in rec) / len(rec)
+        tam_ant = sum(c["h"] - c["l"] for c in antes) / len(antes)
+        vol_rec = sum(c["v"] for c in rec) / len(rec)
+        vol_ant = sum(c["v"] for c in antes) / len(antes)
+        tam = ult["h"] - ult["l"]
+        if tam > 0:
+            corpo = abs(ult["c"] - ult["o"]) / tam
+            ponta = (ult["c"] - ult["l"]) / tam if lado == "compra" else (ult["h"] - ult["c"]) / tam
+        else:
+            corpo = ponta = 0
+        out["recuo"] = (tam_rec < tam_ant and vol_rec < vol_ant
+                        and corpo >= 0.5 and ponta >= 0.7 and ult["v"] >= vol_ant)
+    else:
+        out["recuo"] = False
+    return out
 
 
 # ============================================================
@@ -700,6 +818,7 @@ def analisar_par(par):
             return None
         a["par"] = par
         a["hora"] = hora_fechamento(a["candle"])
+        a["valido_ate"] = a["hora"] + timedelta(minutes=VALIDO_MINUTOS)
         a["janela"] = na_janela(a["hora"])
         a["ctx"] = ctx
         return a
@@ -730,6 +849,15 @@ def ler_todos(pares):
     return resultados, falhas
 
 
+def vencido(a):
+    """True se ja passou do horario-limite de entrada (o GitHub atrasou)."""
+    return datetime.now(BRASILIA) > a["valido_ate"]
+
+
+def txt_validade(a):
+    return f"Candle fechado às {a['hora']:%H:%M} – válido até {a['valido_ate']:%H:%M} (Brasília)"
+
+
 def linha_estudo(a):
     return (
         f"• {nome(a['par'])}: entrada {preco_fmt(a['preco'])} | "
@@ -741,7 +869,7 @@ def legenda_sinal(a, tipo):
     seta = "🟢 COMPRA" if a["lado"] == "compra" else "📉 VENDA (espelho)"
     return (
         f"{seta} – {nome(a['par'])} – {tipo}\n"
-        f"Candle fechado às {a['hora']:%H:%M} (Brasília)\n"
+        f"{txt_validade(a)}\n"
         f"Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
         f"Alvo {preco_fmt(a['alvo'])}"
         + (f"\nNota {a['nota']:.1f}/10\n{motivos(a)}" if "nota" in a else "")
@@ -789,6 +917,16 @@ def rodar_uma_vez(teste=False):
             )])
         return
 
+    # filtros extras que voce ligou (LIGAR_EXTRAS): sinal so vale se passar em todos
+    if LIGAR_EXTRAS:
+        btc_res = next((a for a in resultados if a["par"] == "BTCUSDT"), None)
+        btc = mapa_btc(btc_res["ctx"]) if btc_res else None
+        for a in resultados:
+            for s in (a, a.get("venda")):
+                if s and s["sinal"]:
+                    ex = extras(s["ctx"], s["i"], s["lado"], s, btc, eh_btc=(s["par"] == "BTCUSDT"))
+                    s["sinal"] = all(ex.get(f, True) for f in LIGAR_EXTRAS)
+
     estado = ler_estado()
     avisados = estado.get("ultimo_aviso")
     if not isinstance(avisados, dict):
@@ -811,10 +949,14 @@ def rodar_uma_vez(teste=False):
         if not a["sinal"] or avisados.get(a["par"]) == a["candle"]:
             continue
         avisados[a["par"]] = a["candle"]
+        if vencido(a):
+            print(f"{a['par']}: sinal VENCIDO (válido até {a['valido_ate']:%H:%M}), não mandei.")
+            continue
         if a["par"] in PARES_OPERAVEIS and a["janela"]:
             enviar_telegram(
                 f"🟢 SINAL DE ENTRADA – {nome(a['par'])} – Copiloto PN\n"
-                f"Par: {a['par']} (Binance)\nCandle fechado às {a['hora']:%H:%M} (Brasília)\n\n"
+                f"Par: {a['par']} (Binance)\n{txt_validade(a)}\n"
+                f"⏰ Depois das {a['valido_ate']:%H:%M} NÃO entra mais.\n\n"
                 f"Entrada: {preco_fmt(a['preco'])}\n"
                 f"Stop: {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%)\n"
                 f"Alvo: {preco_fmt(a['alvo'])}\n\n"
@@ -838,7 +980,7 @@ def rodar_uma_vez(teste=False):
         if not v or not v["sinal"] or avisados.get(a["par"] + ":venda") == v["candle"]:
             continue
         avisados[a["par"] + ":venda"] = v["candle"]
-        if recente(a["par"]):
+        if recente(a["par"]) or vencido(v):
             continue
         vendas.append(v)
         anotar_diario(v["par"], v, v["hora"], "estudo-venda")
@@ -853,14 +995,17 @@ def rodar_uma_vez(teste=False):
         # BTC de ENTRADA ja foi avisado acima; o ranking fica com o resto
         candidatos = [(s, t) for s, t in novos if t != "ENTRADA" and s["nota"] >= NOTA_MINIMA]
         candidatos.sort(key=lambda x: -x[0]["nota"])
+        # confere de novo na hora de mandar: ler 50 moedas leva tempo
+        if candidatos and vencido(candidatos[0][0]):
+            print(f"Ranking VENCIDO (válido até {candidatos[0][0]['valido_ate']:%H:%M}), não mandei.")
+            candidatos = []
         top = candidatos[:TOP_SINAIS]
         for s_, _ in top:
             ultimo_par[s_["par"]] = agora_ms  # fica 4h sem voltar
         if top:
-            hora = top[0][0]["hora"]
             total = len(candidatos)
             texto = (f"🏆 As {len(top)} melhores de {total} sinal(is) – só ESTUDO, NÃO operar\n"
-                     f"Candle das {hora:%H:%M} (Brasília)\n\n"
+                     f"{txt_validade(top[0][0])}\n\n"
                      + "\n\n".join(linha_ranking(n + 1, s) for n, (s, _) in enumerate(top)))
             if total > len(top):
                 texto += f"\n\n(+{total - len(top)} sinais com nota menor ficaram de fora)"
@@ -885,6 +1030,29 @@ def rodar_uma_vez(teste=False):
 # Backtest
 # ============================================================
 
+def desfecho(c15, i, a, lado):
+    """O que aconteceu depois de entrar no candle i: (resultado, R, candle da saida).
+    None se os dados acabaram com a operacao ainda aberta."""
+    n = len(c15)
+    risco = abs(a["preco"] - a["stop"])
+    ultimo = min(n, i + 1 + MAX_CANDLES_OPERACAO)
+    for k in range(i + 1, ultimo):
+        c = c15[k]
+        if lado == "compra":
+            bateu_stop, bateu_alvo = c["l"] <= a["stop"], c["h"] >= a["alvo"]
+        else:
+            bateu_stop, bateu_alvo = c["h"] >= a["stop"], c["l"] <= a["alvo"]
+        if bateu_stop:  # se bater os dois no mesmo candle, conta como perda (pessimista)
+            return ("perda", -1.0, k)
+        if bateu_alvo:
+            return ("ganho", ALVO_X, k)
+    if ultimo - (i + 1) < MAX_CANDLES_OPERACAO:
+        return None
+    k = ultimo - 1
+    mov = (c15[k]["c"] - a["preco"]) * (1 if lado == "compra" else -1)
+    return ("tempo", mov / risco if risco else 0.0, k)
+
+
 def simular(ctx, lado):
     """Anda candle por candle no passado. Uma operacao por vez em cada par."""
     c15 = ctx["c15"]
@@ -896,27 +1064,9 @@ def simular(ctx, lado):
         if not a or not a["sinal"] or not na_janela(hora_fechamento(c15[i]["abre"])):
             i += 1
             continue
-        risco = abs(a["preco"] - a["stop"])
-        res = None
-        ultimo = min(n, i + 1 + MAX_CANDLES_OPERACAO)
-        for k in range(i + 1, ultimo):
-            c = c15[k]
-            if lado == "compra":
-                bateu_stop, bateu_alvo = c["l"] <= a["stop"], c["h"] >= a["alvo"]
-            else:
-                bateu_stop, bateu_alvo = c["h"] >= a["stop"], c["l"] <= a["alvo"]
-            if bateu_stop:  # se bater os dois no mesmo candle, conta como perda (pessimista)
-                res = ("perda", -1.0, k)
-                break
-            if bateu_alvo:
-                res = ("ganho", ALVO_X, k)
-                break
+        res = desfecho(c15, i, a, lado)
         if res is None:
-            if ultimo - (i + 1) < MAX_CANDLES_OPERACAO:
-                break  # os dados acabaram com a operacao ainda aberta: nao conta
-            k = ultimo - 1
-            mov = (c15[k]["c"] - a["preco"]) * (1 if lado == "compra" else -1)
-            res = ("tempo", mov / risco if risco else 0.0, k)
+            break  # os dados acabaram com a operacao ainda aberta: nao conta
         resultado, r, k = res
         ops.append({
             "lado": lado, "resultado": resultado, "R": r,
@@ -1079,6 +1229,239 @@ def rodar_backtest():
 
 
 # ============================================================
+# Backtest de filtros: liga e desliga cada filtro, um por vez
+# ============================================================
+
+ARQ_FILTROS = os.path.join(PASTA, "backtest_filtros.csv")
+# os filtros de hoje (todos ligados = "base")
+ATUAIS = ["f1", "f2", "f3", "pavio", "stop_max", "medias", "nota6"]
+BASICOS = ["f1", "f2", "f3", "pavio", "stop_max", "medias"]
+NOMES_FILTROS = {
+    "f1": "filtro 1 (tendência no 1h)",
+    "f2": "filtro 2 (recuo até a azul)",
+    "f3": "filtro 3 (candle de confirmação)",
+    "pavio": "pavio limpo",
+    "stop_max": f"stop até {STOP_MAX_PCT:g}%",
+    "medias": "médias do 15 min na ordem certa",
+    "nota6": "nota mínima 6",
+    "nota7": "nota mínima 7",
+    **NOMES_EXTRAS,
+}
+
+
+def marcar_par(par, c1h, c15, btc, top50):
+    """Para cada candle do passado, anota quais filtros passaram e o que aconteceu
+    se tivesse entrado ali. So guarda candles que falham em no maximo 2 filtros basicos."""
+    ctx = preparar(c1h, c15)
+    eh_btc = par == "BTCUSDT"
+    acum = [0.0]
+    for c in c15:
+        acum.append(acum[-1] + c["v"] * c["c"])  # volume em USDT, pra nota de liquidez
+    lados = ["compra", "venda"] if OLHAR_VENDA else ["compra"]
+    marcas = {}
+    for lado in lados:
+        lista = []
+        for i in range(100, len(c15)):
+            if USAR_JANELA and not na_janela(hora_fechamento(c15[i]["abre"])):
+                continue
+            a = avaliar(ctx, i, lado)
+            if not a or not a["stop_min_ok"]:
+                continue
+            m = {"f1": a["f1"], "f2": a["f2"], "f3": a["f3"], "pavio": a["pavio_ok"],
+                 "stop_max": a["stop_max_ok"], "medias": a["medias_ok"]}
+            if sum(1 for v in m.values() if not v) > 2:
+                continue
+            res = desfecho(c15, i, a, lado)
+            if res is None:
+                continue  # a operacao nao terminou ate hoje
+            a["ctx"] = ctx
+            nota = dar_nota(a, acum[i + 1] - acum[max(0, i - 95)])
+            m["nota6"] = nota >= 6
+            m["nota7"] = nota >= 7
+            m.update(extras(ctx, i, lado, a, btc, eh_btc))
+            resultado, r, k = res
+            lista.append((i, m, resultado, r, r - TAXA_IDA_VOLTA_PCT / a["dist_pct"], k))
+        marcas[lado] = lista
+    return {"par": par, "top50": top50, "marcas": marcas}
+
+
+def ops_combo(dado, ligados):
+    """Simula um par com so esses filtros ligados. Uma operacao por vez."""
+    ops = []
+    for lista in dado["marcas"].values():
+        livre = 0
+        for i, m, resultado, r, rl, k in lista:
+            if i < livre or not all(m[f] for f in ligados):
+                continue
+            ops.append((resultado, r, rl))
+            livre = k + 1
+    return ops
+
+
+def medir(dados, ligados, universo):
+    ops = []
+    for d in dados:
+        if universo == 50 and not d["top50"]:
+            continue
+        ops += ops_combo(d, ligados)
+    g = sum(1 for o in ops if o[0] == "ganho")
+    p = sum(1 for o in ops if o[0] == "perda")
+    rl = sum(o[2] for o in ops)
+    return {"n": len(ops), "dia": len(ops) / FILTROS_DIAS,
+            "acerto": g / (g + p) * 100 if g + p else 0.0,
+            "R": rl, "Rop": rl / len(ops) if ops else 0.0}
+
+
+def fmt_med(x):
+    return (f"{x['n']} op ({x['dia']:.1f}/dia) | acerto {x['acerto']:.0f}% | "
+            f"{x['Rop']:+.2f}R por op | total {x['R']:+.1f}R").replace(".", ",")
+
+
+def melhor_combinacao(dados, base):
+    """Vai trocando um filtro por vez enquanto melhorar o resultado por operacao,
+    sem deixar cair abaixo de META_OPS_DIA operacoes por dia."""
+    ligados, universo = set(ATUAIS), 50
+    atual = base
+    passos = []
+    for _ in range(4):
+        opcoes = []
+        tirados = sum(1 for f in BASICOS if f not in ligados)
+        for f in list(ligados):
+            if f in BASICOS and tirados >= 2:
+                continue
+            opcoes.append((ligados - {f}, universo, f"tirar {NOMES_FILTROS[f]}"))
+        for c in NOMES_EXTRAS:
+            if c not in ligados:
+                opcoes.append((ligados | {c}, universo, f"ligar {NOMES_EXTRAS[c]}"))
+        if "nota6" in ligados:
+            opcoes.append(((ligados - {"nota6"}) | {"nota7"}, universo, "subir a nota mínima pra 7"))
+        if universo == 50:
+            opcoes.append((ligados, FILTROS_UNIVERSO, f"usar as {FILTROS_UNIVERSO} maiores moedas"))
+        melhor = None
+        for lig, uni, desc in opcoes:
+            x = medir(dados, lig, uni)
+            if x["n"] < MIN_OPERACOES or x["dia"] < META_OPS_DIA:
+                continue
+            if melhor is None or x["Rop"] > melhor[0]["Rop"]:
+                melhor = (x, lig, uni, desc)
+        if melhor is None or melhor[0]["Rop"] < atual["Rop"] + 0.02:
+            break
+        atual, ligados, universo = melhor[0], melhor[1], melhor[2]
+        passos.append(melhor[3])
+    return passos, atual, ligados, universo
+
+
+def rodar_backtest_filtros():
+    pares = listar_pares(FILTROS_UNIVERSO)
+    top50 = set(listar_pares(TOP_VOLUME or 50))
+    enviar_telegram(
+        f"🔬 Backtest de FILTROS começou: {len(pares)} pares, últimos {FILTROS_DIAS} dias.\n"
+        "Vou ligar e desligar cada filtro, um por vez. Pode levar uns 15 minutos."
+    )
+
+    def baixar(par):
+        c15 = baixar_candles(par, "15m", FILTROS_DIAS * 96 + 150)
+        c1h = baixar_candles(par, "1h", FILTROS_DIAS * 24 + 100)
+        return c1h, c15
+
+    btc = None
+    try:
+        c1h_b, c15_b = baixar("BTCUSDT")
+        btc = mapa_btc(preparar(c1h_b, c15_b))
+    except Exception as e:
+        print("Nao consegui ler o BTC:", e)
+
+    dados, falhas = [], []
+
+    def um(par):
+        try:
+            c1h, c15 = baixar(par)
+            if len(c15) < 400 or len(c1h) < 60:
+                return par, None, None
+            return par, marcar_par(par, c1h, c15, btc, par in top50), None
+        except Exception as e:
+            return par, None, e
+
+    with ThreadPoolExecutor(max_workers=BACKTEST_LEITURAS) as ex:
+        for par, d, erro in ex.map(um, pares):
+            if erro:
+                print(f"Erro em {par}: {erro}")
+                falhas.append(par)
+            elif d:
+                dados.append(d)
+    if not dados:
+        raise RuntimeError("Backtest de filtros: nenhum par foi lido.")
+
+    base = medir(dados, set(ATUAIS), 50)
+    linhas = []   # (grupo, nome, medida, veredito)
+
+    def veredito(x, tirando):
+        if x["n"] < MIN_OPERACOES:
+            return "🤷 pouca amostra"
+        dif = x["Rop"] - base["Rop"]
+        if abs(dif) < 0.03:
+            return "➖ quase não muda"
+        if tirando:
+            return "✅ esse filtro AJUDA" if dif < 0 else "⚠️ esse filtro ATRAPALHA"
+        return "✅ AJUDA" if dif > 0 else "❌ atrapalha"
+
+    for f in ATUAIS:
+        x = medir(dados, set(ATUAIS) - {f}, 50)
+        linhas.append(("tirar", f"Sem {NOMES_FILTROS[f]}", x, veredito(x, True)))
+    x = medir(dados, set(ATUAIS), FILTROS_UNIVERSO)
+    linhas.append(("tirar", f"Top {FILTROS_UNIVERSO} em vez de top {TOP_VOLUME or 50}", x,
+                   veredito(x, True).replace("esse filtro", "o top 50")))
+    x = medir(dados, (set(ATUAIS) - {"nota6"}) | {"nota7"}, 50)
+    linhas.append(("ligar", "Nota mínima 7 (em vez de 6)", x, veredito(x, False)))
+    for c, nm in NOMES_EXTRAS.items():
+        x = medir(dados, set(ATUAIS) | {c}, 50)
+        linhas.append(("ligar", f"+ {nm}", x, veredito(x, False)))
+
+    passos, combo, lig, uni = melhor_combinacao(dados, base)
+
+    with open(ARQ_FILTROS, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["teste", "operacoes", "por_dia", "acerto_pct", "R_por_op_com_taxas",
+                    "R_total_com_taxas", "veredito"])
+        w.writerow(["Base (filtros de hoje)", base["n"], f"{base['dia']:.2f}", f"{base['acerto']:.1f}",
+                    f"{base['Rop']:.3f}", f"{base['R']:.2f}", ""])
+        for _, nm, x, v in linhas:
+            w.writerow([nm, x["n"], f"{x['dia']:.2f}", f"{x['acerto']:.1f}", f"{x['Rop']:.3f}",
+                        f"{x['R']:.2f}", v])
+
+    def bloco(grupo):
+        return "\n".join(f"• {nm}\n   {fmt_med(x)}\n   {v}" for g, nm, x, v in linhas if g == grupo)
+
+    texto1 = (
+        f"🔬 BACKTEST DE FILTROS – últimos {FILTROS_DIAS} dias\n"
+        f"Pares testados: {len(dados)} de {len(pares)}\n\n"
+        f"📍 BASE (filtros de hoje, top {TOP_VOLUME or 50})\n   {fmt_med(base)}\n\n"
+        f"✂️ DESLIGANDO um filtro por vez\n{bloco('tirar')}"
+    )
+    texto2 = f"➕ LIGANDO um candidato por vez (em cima da base)\n{bloco('ligar')}"
+    if passos:
+        texto3 = ("🏁 MELHOR COMBINAÇÃO (com pelo menos "
+                  f"{META_OPS_DIA:g} operações por dia)\n"
+                  + "\n".join(f"{n + 1}. {p}" for n, p in enumerate(passos))
+                  + f"\n   {fmt_med(combo)}\n"
+                  f"   Base era {base['Rop']:+.2f}R por op".replace(".", ",") + "\n")
+    else:
+        texto3 = ("🏁 MELHOR COMBINAÇÃO\nNenhuma troca melhorou bem o resultado mantendo "
+                  f"{META_OPS_DIA:g} operações por dia. Os filtros de hoje continuam a melhor opção.\n")
+    texto3 += (
+        "\nComo ler:\n"
+        "• R por op = quanto ganha, em média, por operação (com taxas). É o número mais importante.\n"
+        "• 'Filtro AJUDA' = sem ele o resultado piora. 'ATRAPALHA' = sem ele melhora (só corta sinal bom).\n"
+        "• Acerto conta só ganho e perda (sem as que saíram por tempo).\n"
+        "• No ao vivo o robô manda só as 5 melhores por rodada e não repete moeda por 4h; aqui conta tudo.\n"
+        "• O top 50/100 usa o volume de hoje. Passado não garante futuro: isso é estudo, não promessa.\n"
+        f"• Tudo fica salvo no arquivo backtest_filtros.csv."
+    )
+    for t in (texto1, texto2, texto3):
+        enviar_em_partes("", t.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -1099,7 +1482,15 @@ if __name__ == "__main__":
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     if "--loop" in sys.argv:
         loop()
+    elif "--filtros" in sys.argv or (manual and modo == "filtros"):
+        rodar_backtest_filtros()
     elif "--backtest" in sys.argv or (manual and modo == "backtest"):
         rodar_backtest()
+        # depois do backtest normal, ja roda o de filtros
+        try:
+            rodar_backtest_filtros()
+        except Exception as e:
+            print("Erro no backtest de filtros:", e)
+            enviar_telegram(f"⚠️ O backtest de filtros deu erro: {e}")
     else:
         rodar_uma_vez(teste=("--teste" in sys.argv) or manual)
