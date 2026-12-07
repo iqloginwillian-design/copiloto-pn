@@ -446,6 +446,39 @@ def _variacao_btc(btc, abre, n):
     return btc["c"][k] / btc["c"][k - n] - 1
 
 
+def barreira(ctx, i, lado, a):
+    """Topo (compra) ou fundo (venda) recente no caminho ate o alvo.
+    Devolve o preco desse topo/fundo (o mais perto da entrada), ou None se o caminho esta livre."""
+    c15 = ctx["c15"]
+    caminho = abs(a["alvo"] - a["preco"]) * ESPACO_ATE
+    achados = []
+    for j in range(max(3, i - ESPACO_CANDLES), i - 3):
+        viz = c15[j - 3:j + 4]
+        if lado == "compra":
+            nivel = c15[j]["h"]
+            if nivel == max(c["h"] for c in viz) and a["preco"] < nivel < a["preco"] + caminho:
+                achados.append(nivel)
+        else:
+            nivel = c15[j]["l"]
+            if nivel == min(c["l"] for c in viz) and a["preco"] - caminho < nivel < a["preco"]:
+                achados.append(nivel)
+    if not achados:
+        return None
+    return min(achados) if lado == "compra" else max(achados)
+
+
+def aviso_barreira(a):
+    """Aviso em destaque quando tem topo/fundo no caminho do alvo ('' se o caminho esta livre)."""
+    nivel = a.get("barreira")
+    if nivel is None:
+        return ""
+    if a["lado"] == "compra":
+        return (f"🚧🚧 ATENÇÃO: TETO NO CAMINHO 🚧🚧\n"
+                f"Topo recente em {preco_fmt(nivel)}, antes do alvo. A subida pode travar ali.")
+    return (f"🚧🚧 ATENÇÃO: CHÃO NO CAMINHO 🚧🚧\n"
+            f"Fundo recente em {preco_fmt(nivel)}, antes do alvo. A queda pode travar ali.")
+
+
 def extras(ctx, i, lado, a, btc, eh_btc=False):
     """Confere os 5 filtros candidatos no candle i. Devolve {nome: True/False}."""
     c15 = ctx["c15"]
@@ -468,21 +501,7 @@ def extras(ctx, i, lado, a, btc, eh_btc=False):
         out["forca"] = False
 
     # (c) espaco ate o alvo: nenhum topo (compra) / fundo (venda) recente no caminho
-    caminho = abs(a["alvo"] - a["preco"]) * ESPACO_ATE
-    livre = True
-    for j in range(max(3, i - ESPACO_CANDLES), i - 3):
-        viz = c15[j - 3:j + 4]
-        if lado == "compra":
-            nivel = c15[j]["h"]
-            if nivel == max(c["h"] for c in viz) and a["preco"] < nivel < a["preco"] + caminho:
-                livre = False
-                break
-        else:
-            nivel = c15[j]["l"]
-            if nivel == min(c["l"] for c in viz) and a["preco"] - caminho < nivel < a["preco"]:
-                livre = False
-                break
-    out["espaco"] = livre
+    out["espaco"] = barreira(ctx, i, lado, a) is None
 
     # (d) amarela do 15 min bem inclinada (deitada = mercado de lado)
     ama = ctx["amarela_15"]
@@ -869,7 +888,8 @@ def legenda_sinal(a, tipo):
     seta = "🟢 COMPRA" if a["lado"] == "compra" else "📉 VENDA (espelho)"
     return (
         f"{seta} – {nome(a['par'])} – {tipo}\n"
-        f"{txt_validade(a)}\n"
+        + (aviso_barreira(a) + "\n" if a.get("barreira") is not None else "")
+        + f"{txt_validade(a)}\n"
         f"Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
         f"Alvo {preco_fmt(a['alvo'])}"
         + (f"\nNota {a['nota']:.1f}/10\n{motivos(a)}" if "nota" in a else "")
@@ -880,7 +900,9 @@ def linha_ranking(pos, a):
     lado = "🟢 COMPRA" if a["lado"] == "compra" else "📉 VENDA"
     return (
         f"{pos}. {nome(a['par'])} – {lado} – nota {a['nota']:.1f}\n"
-        f"   Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
+        + (f"   🚧 {'TETO' if a['lado'] == 'compra' else 'CHÃO'} NO CAMINHO em {preco_fmt(a['barreira'])}\n"
+           if a.get("barreira") is not None else "")
+        + f"   Entrada {preco_fmt(a['preco'])} | Stop {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%) | "
         f"Alvo {preco_fmt(a['alvo'])}"
     )
 
@@ -916,6 +938,12 @@ def rodar_uma_vez(teste=False):
                 "🧪 Teste: gráfico do BTC agora (linha azul = MME 20, amarela = MME 50)",
             )])
         return
+
+    # teto/chao no caminho do alvo: sempre confere, so pra AVISAR (nao bloqueia, nao mexe na nota)
+    for a in resultados:
+        for s in (a, a.get("venda")):
+            if s and s["sinal"]:
+                s["barreira"] = barreira(s["ctx"], s["i"], s["lado"], s)
 
     # filtros extras que voce ligou (LIGAR_EXTRAS): sinal so vale se passar em todos
     if LIGAR_EXTRAS:
@@ -955,7 +983,8 @@ def rodar_uma_vez(teste=False):
         if a["par"] in PARES_OPERAVEIS and a["janela"]:
             enviar_telegram(
                 f"🟢 SINAL DE ENTRADA – {nome(a['par'])} – Copiloto PN\n"
-                f"Par: {a['par']} (Binance)\n{txt_validade(a)}\n"
+                + (aviso_barreira(a) + "\n" if a.get("barreira") is not None else "")
+                + f"Par: {a['par']} (Binance)\n{txt_validade(a)}\n"
                 f"⏰ Depois das {a['valido_ate']:%H:%M} NÃO entra mais.\n\n"
                 f"Entrada: {preco_fmt(a['preco'])}\n"
                 f"Stop: {preco_fmt(a['stop'])} ({a['dist_pct']:.2f}%)\n"
