@@ -1339,3 +1339,4 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 08/12/2026 09:30,MONUSDT,estudo,0.0078180,0.0077163,0.0080214,1.30,
 08/12/2026 09:30,BNBUSDT,estudo-venda,449.17,451.86,443.79,0.60,
 08/12/2026 09:30,SOXSBUSDT,estudo-venda,49.42,49.97,48.32,1.11,
+08/12/2026 12:00,NVDABUSDT,estudo-venda,130.84,133.23,126.05,1.83,
