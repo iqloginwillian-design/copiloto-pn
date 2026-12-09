@@ -1992,6 +1992,201 @@ def rodar_backtest_estrategias():
 
 
 # ============================================================
+# AJUSTE do ROMPIMENTO (v5): a vencedora da v4 em 12 moedas grandes,
+# mexendo um pouco nos numeros (pra ver se e robusta) e com o robo
+# operando varias moedas ao mesmo tempo (carteira).
+# ============================================================
+
+AJ_PARES = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT",
+            "DOGEUSDT", "LINKUSDT", "AVAXUSDT", "LTCUSDT", "DOTUSDT", "TRXUSDT"]
+AJ_TOPO = [15, 20, 30]      # rompe o topo de quantas velas
+AJ_SAIDA = [10, 20]         # sai quando fechar abaixo do fundo de quantas velas
+AJ_ATR = [1.5, 2.0, 3.0]    # stop = quantas vezes o tamanho medio da vela (ATR)
+AJ_PADRAO = (20, 10, 2.0)   # a versao que venceu na v4
+AJ_MAX_POSICOES = [3, 5]    # no maximo quantas operacoes abertas ao mesmo tempo
+ARQ_AJ = os.path.join(PASTA, "backtest_ajuste.csv")
+ARQ_AJ_OPS = os.path.join(PASTA, "backtest_ajuste_operacoes.csv")
+
+
+def _prep_rompe(c4, c1d):
+    global ENT_MS, CONF_MS
+    velhos = (ENT_MS, CONF_MS)
+    ENT_MS, CONF_MS = 4 * MS_1H, 24 * MS_1H
+    try:
+        ctx = preparar(c1d, c4)
+    finally:
+        ENT_MS, CONF_MS = velhos
+    idx, ama_d, f_d = ctx["idx1h"], ctx["amarela_1h"], ctx["f1h"]
+    tend = [j >= 1 and ama_d[j] is not None and ama_d[j - 1] is not None
+            and f_d[j] > ama_d[j] and ama_d[j] > ama_d[j - 1] for j in idx]
+    return tend, atr(c4)
+
+
+def _rompe(c4, tend, at, n_topo, n_saida, k_atr):
+    """Rompimento de topo com saida movel. Uma operacao por vez na moeda."""
+    ops, i, n = [], 100, len(c4)
+    fech = lambda ms: datetime.fromtimestamp(ms / 1000, BRASILIA) + timedelta(hours=4)
+    while i < n:
+        c = c4[i]
+        if tend[i] and at[i] and c["c"] > c["o"] and c["c"] > max(x["h"] for x in c4[i - n_topo:i]):
+            ent = c["c"]
+            stop = ent - k_atr * at[i]
+            if stop > 0 and (ent - stop) / ent * 100 <= EST_STOP_MAX:
+                s = _sair(c4, i, stop, lambda k: c4[k]["c"] < min(x["l"] for x in c4[k - n_saida:k]))
+                if not s:
+                    break
+                o = _op(c4, i, s[0], ent, stop, s[1], fech)
+                o["t_ent"], o["t_sai"] = c["abre"], c4[s[0]]["abre"]
+                ops.append(o)
+                i = s[0] + 1
+                continue
+        i += 1
+    return ops
+
+
+def _liq(ops, taxa=TAXA_IDA_VOLTA_PCT):
+    for o in ops:
+        o["R_liq"] = o["R"] - taxa / o["dist_pct"]
+    return ops
+
+
+def _carteira(por_par, max_pos):
+    """Junta as moedas: entra na ordem do tempo, no maximo max_pos abertas ao mesmo tempo."""
+    todas = sorted((o for ops in por_par.values() for o in ops), key=lambda o: o["t_ent"])
+    abertas, feitas = [], []
+    for o in todas:
+        abertas = [t for t in abertas if t > o["t_ent"]]
+        if len(abertas) >= max_pos:
+            continue
+        abertas.append(o["t_sai"])
+        feitas.append(o)
+    feitas.sort(key=lambda o: o["t_sai"])   # o dinheiro entra/sai na hora da saida
+    return feitas
+
+
+def rodar_backtest_ajuste():
+    enviar_telegram(
+        f"🔧 AJUSTE do rompimento (v5) começou: {len(AJ_PARES)} moedas grandes, 4h + diário, "
+        f"últimos {EST_DIAS // 365} anos, com taxa.\n"
+        f"Testa {len(AJ_TOPO) * len(AJ_SAIDA) * len(AJ_ATR)} variações dos números e o robô "
+        "operando várias moedas ao mesmo tempo. Leva uns minutos."
+    )
+    base = {}
+    for par in AJ_PARES:
+        try:
+            c4 = baixar_candles(par, "4h", EST_DIAS * 6 + 150)
+            c1d = baixar_candles(par, "1d", EST_DIAS + 120)
+        except Exception as e:
+            print("Erro em", par, e)
+            continue
+        if len(c4) < 2000 or len(c1d) < 300:
+            continue
+        tend, at = _prep_rompe(c4, c1d)
+        base[par] = (c4, tend, at)
+    if not base:
+        raise RuntimeError("Ajuste: nenhuma moeda foi lida.")
+    t_ini = max(v[0][100]["abre"] for v in base.values())
+    t_fim = min(v[0][-1]["abre"] for v in base.values())
+    ini = datetime.fromtimestamp(t_ini / 1000, BRASILIA)
+    fim = datetime.fromtimestamp(t_fim / 1000, BRASILIA)
+    dias = max(1, (fim - ini).days)
+    meio = ini + (fim - ini) / 2
+
+    resultados = {}   # (topo, saida, atr) -> {par: ops}
+    for nt in AJ_TOPO:
+        for ns in AJ_SAIDA:
+            for ka in AJ_ATR:
+                resultados[(nt, ns, ka)] = {
+                    par: _liq([o for o in _rompe(c4, tend, at, nt, ns, ka) if o["t_ent"] >= t_ini])
+                    for par, (c4, tend, at) in base.items()}
+
+    def resumo(cfg):
+        pp = resultados[cfg]
+        por = {par: medir_auto(ops, dias, meio) for par, ops in pp.items()}
+        tot = medir_auto(sorted((o for ops in pp.values() for o in ops), key=lambda o: o["t_sai"]), dias, meio)
+        tot["moedas_lucro"] = sum(1 for x in por.values() if x["R"] > 0)
+        return por, tot
+
+    linhas = {cfg: resumo(cfg) for cfg in resultados}
+    nmoedas = len(base)
+
+    def robusta(tot):
+        return tot["R"] > 0 and tot["R1"] > 0 and tot["R2"] > 0 and tot["moedas_lucro"] >= 0.7 * nmoedas
+
+    n_rob = sum(1 for _, tot in linhas.values() if robusta(tot))
+    candidatas = [cfg for cfg, (_, tot) in linhas.items() if robusta(tot)]
+    # entre as robustas, a que tem mais vizinhas robustas tambem (mexe 1 numero = continua boa)
+    def vizinhas(cfg):
+        nt, ns, ka = cfg
+        v = 0
+        for alt in resultados:
+            dif = sum(1 for a, b in zip(alt, cfg) if a != b)
+            if dif == 1 and robusta(linhas[alt][1]):
+                v += 1
+        return v
+    if candidatas:
+        escolhida = max(candidatas, key=lambda c: (vizinhas(c), linhas[c][1]["R2"]))
+    else:
+        escolhida = AJ_PADRAO
+
+    with open(ARQ_AJ, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["topo_velas", "saida_velas", "stop_atr", "par", "operacoes", "acerto_pct",
+                    "R_total", "R_1a_metade", "R_2a_metade", "pior_sequencia", "maior_queda_R",
+                    "stop_tipico_pct", "moedas_com_lucro", "robusta"])
+        for cfg, (por, tot) in linhas.items():
+            for par, x in list(por.items()) + [("TODAS", tot)]:
+                w.writerow(list(cfg) + [par, x["n"], f"{x['acerto']:.1f}", f"{x['R']:.2f}",
+                                        f"{x['R1']:.2f}", f"{x['R2']:.2f}", x["seq"], f"{x['queda']:.2f}",
+                                        f"{x['stop']:.2f}", tot["moedas_lucro"],
+                                        "sim" if robusta(tot) else "nao"])
+    carteiras = {mp: medir_auto(_carteira(resultados[escolhida], mp), dias, meio) for mp in AJ_MAX_POSICOES}
+    with open(ARQ_AJ_OPS, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["par", "entrada", "saida", "preco", "stop", "stop_pct", "R_sem_taxa", "R_com_taxa"])
+        for par, ops in resultados[escolhida].items():
+            for o in ops:
+                w.writerow([par, o["quando"].strftime("%Y-%m-%d %H:%M"),
+                            datetime.fromtimestamp(o["t_sai"] / 1000, BRASILIA).strftime("%Y-%m-%d %H:%M"),
+                            f"{o['preco']:.6g}", f"{o['stop']:.6g}", f"{o['dist_pct']:.2f}",
+                            f"{o['R']:.2f}", f"{o['R_liq']:.3f}"])
+
+    def nome_cfg(cfg):
+        return f"topo de {cfg[0]} velas, saída no fundo de {cfg[1]}, stop {cfg[2]:g} ATR".replace(".", ",")
+
+    por, tot = linhas[AJ_PADRAO]
+    t1 = (f"🔧 AJUSTE – versão que venceu ({nome_cfg(AJ_PADRAO)})\n"
+          f"{ini:%d/%m/%Y} a {fim:%d/%m/%Y}, com taxa\n\n")
+    for par, x in sorted(por.items(), key=lambda kv: kv[1]["R"], reverse=True):
+        t1 += (f"{'✅' if x['R'] > 0 else '❌'} {nome(par)}: {x['n']} op | acerto {x['acerto']:.0f}% | "
+               f"{_br(x['R'])}R (metades {_br(x['R1'])} / {_br(x['R2'])})\n")
+    t1 += f"\nMoedas com lucro: {tot['moedas_lucro']} de {nmoedas}\nTodas juntas: {_br(tot['R'])}R"
+    t2 = (f"🎛️ MEXENDO NOS NÚMEROS ({len(resultados)} variações)\n"
+          f"Variações robustas: {n_rob} de {len(resultados)}\n"
+          "(robusta = lucro no total, nas duas metades e em pelo menos 70% das moedas)\n\n")
+    for cfg, (_, x) in sorted(linhas.items(), key=lambda kv: kv[1][1]["R"], reverse=True):
+        t2 += (f"{'✅' if robusta(x) else '➖'} {cfg[0]}/{cfg[1]}/{cfg[2]:g}: {_br(x['R'])}R | "
+               f"metades {_br(x['R1'])} / {_br(x['R2'])} | {x['moedas_lucro']} moedas\n").replace("1.5", "1,5")
+    t2 += "\n(topo / saída / stop em ATR)"
+    t3 = (f"🏁 ESCOLHIDA: {nome_cfg(escolhida)}\n"
+          + ("(robusta, e as variações vizinhas também são)\n" if candidatas else
+             "(nenhuma variação foi robusta: mantive a versão original só pra referência)\n"))
+    for mp, x in carteiras.items():
+        t3 += (f"\n💼 Robô nas {nmoedas} moedas, no máximo {mp} operações abertas ao mesmo tempo:\n"
+               f"   {fmt_auto(x)}\n")
+    if candidatas and all(x["R"] > 0 and x["R1"] > 0 and x["R2"] > 0 for x in carteiras.values()):
+        t3 += "\n🟢 Passou. Próximo passo: robô na Testnet (dinheiro de mentira)."
+    else:
+        t3 += "\n🔴 Ainda não passou em tudo. Testnet fica pra depois."
+    t3 += ("\n\nComo ler:\n• 1R = US$ 10 numa banca de US$ 1.000 com 1% de risco por operação.\n"
+           "• Com várias moedas abertas juntas, o risco somado pode chegar a 3% ou 5% da banca.\n"
+           "• Robusta = continua boa mesmo mexendo um pouco nos números. Isso protege contra sorte.\n"
+           "• Passado não garante futuro. Tudo salvo em backtest_ajuste.csv.")
+    for m in (t1, t2, t3):
+        enviar_em_partes("", m.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -2014,7 +2209,10 @@ if __name__ == "__main__":
         loop()
     elif "--filtros" in sys.argv or (manual and modo == "filtros"):
         rodar_backtest_filtros()
-    elif "--estrategias" in sys.argv or (manual and modo == "backtest"):
+    elif "--ajuste" in sys.argv or (manual and modo == "backtest"):
+        # v5: ajuste do rompimento em 12 moedas + carteira
+        rodar_backtest_ajuste()
+    elif "--estrategias" in sys.argv:
         # v4: compara estrategias diferentes (recuo, rompimento, saida movel, diario)
         rodar_backtest_estrategias()
     elif "--auto" in sys.argv:
