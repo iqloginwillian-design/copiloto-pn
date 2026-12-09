@@ -1,0 +1,56 @@
+name: Robo Testnet
+
+on:
+  schedule:
+    # a cada 4 horas, 3 minutos depois do fechamento da vela de 4h
+    # (00h, 04h, 08h, 12h, 16h e 20h UTC = 21h, 01h, 05h, 09h, 13h e 17h em Brasilia)
+    - cron: "3 0,4,8,12,16,20 * * *"
+  workflow_dispatch: # botao "Run workflow"
+    inputs:
+      modo:
+        description: "verificar = confere a chave e mostra o painel (nao compra) | operar = rodada de verdade na Testnet"
+        type: choice
+        options:
+          - verificar
+          - operar
+        default: verificar
+
+permissions:
+  contents: write
+
+concurrency:
+  group: robo-testnet
+  cancel-in-progress: false
+
+jobs:
+  rodar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rodar o robo
+        run: python robo_testnet.py
+        env:
+          BINANCE_KEY: ${{ secrets.BINANCE_KEY }}
+          BINANCE_SECRET: ${{ secrets.BINANCE_SECRET }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODO: ${{ github.event.inputs.modo }}
+
+      - name: Salvar o estado e o diario
+        run: |
+          git config user.name "copiloto-bot"
+          git config user.email "copiloto-bot@users.noreply.github.com"
+          git add robo_estado.json robo_diario.csv 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Robo Testnet: estado e diario"
+            for i in 1 2 3; do
+              git pull --rebase --quiet && git push && break
+              sleep 5
+            done
+          fi
