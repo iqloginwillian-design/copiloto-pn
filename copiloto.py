@@ -1759,6 +1759,239 @@ def rodar_backtest_automacao():
 
 
 # ============================================================
+# Backtest de ESTRATEGIAS (v4): compara varios jeitos de entrar e sair
+# no 4 horas (com o diario de filtro), em BTC e ETH, com taxas.
+# Uma estrategia so e APROVADA se: lucro com taxa normal no BTC,
+# lucro nas duas metades do BTC e lucro tambem no ETH (prova fora do BTC).
+# ============================================================
+
+EST_DIAS = 1460             # 4 anos
+EST_PARES = ["BTCUSDT", "ETHUSDT"]
+EST_STOP_MAX = 8.0          # stop maior que isso = nao entra (risco segue 1% pelo tamanho)
+ARQ_EST = os.path.join(PASTA, "backtest_estrategias.csv")
+
+
+def atr(c, n=14):
+    tr = [None] * len(c)
+    for i in range(1, len(c)):
+        tr[i] = max(c[i]["h"] - c[i]["l"], abs(c[i]["h"] - c[i - 1]["c"]), abs(c[i]["l"] - c[i - 1]["c"]))
+    out = [None] * len(c)
+    for i in range(n, len(c)):
+        out[i] = sum(tr[i - n + 1:i + 1]) / n
+    return out
+
+
+def _op(c, i, k, entrada, stop, saida, fech):
+    risco = entrada - stop
+    r = (saida - entrada) / risco if risco > 0 else 0.0
+    dist = risco / entrada * 100
+    return {"i": i, "k": k, "R": r, "dist_pct": dist, "quando": fech(c[i]["abre"]),
+            "resultado": "ganho" if r > 0 else "perda", "preco": entrada, "stop": stop}
+
+
+def _sair(c, i, stop, regra_saida, alvo=None):
+    """Anda pra frente depois da entrada. Stop/alvo batem dentro do candle;
+    a saida movel so vale no FECHAMENTO do candle (Regra n 1). Devolve (k, preco) ou None."""
+    for k in range(i + 1, len(c)):
+        if c[k]["l"] <= stop:
+            return k, min(stop, c[k]["o"])   # abriu abaixo do stop = sai no preco de abertura
+        if alvo is not None and c[k]["h"] >= alvo:
+            return k, max(alvo, c[k]["o"]) if c[k]["o"] > alvo else alvo
+        if regra_saida and regra_saida(k):
+            return k, c[k]["c"]
+    return None
+
+
+def estrategias_par(c4, c1d):
+    """Roda todas as estrategias num par. Devolve {nome: lista de operacoes}."""
+    global ENT_MS, CONF_MS, ALVO_X, STOP_MAX_PCT
+    velhos = (ENT_MS, CONF_MS, ALVO_X, STOP_MAX_PCT)
+    ENT_MS, CONF_MS, ALVO_X, STOP_MAX_PCT = 4 * MS_1H, 24 * MS_1H, 2.0, EST_STOP_MAX
+    try:
+        ctx = preparar(c1d, c4)
+        fech = hora_fechamento
+        idx, ama_d, f_d = ctx["idx1h"], ctx["amarela_1h"], ctx["f1h"]
+        azul, ama4 = ctx["azul"], ctx["amarela_15"]
+        at = atr(c4)
+        n = len(c4)
+
+        def tendencia(i):
+            j = idx[i]
+            return j >= 1 and ama_d[j] is not None and ama_d[j - 1] is not None \
+                and f_d[j] > ama_d[j] and ama_d[j] > ama_d[j - 1]
+
+        res = {}
+
+        # A) RECUO, alvo 2x (a estrategia de hoje, no 4h)
+        ops, i = [], 100
+        while i < n:
+            a = avaliar(ctx, i, "compra")
+            if a and a["sinal"]:
+                s = _sair(c4, i, a["stop"], None, a["alvo"])
+                if not s:
+                    break
+                ops.append(_op(c4, i, s[0], a["preco"], a["stop"], s[1], fech))
+                i = s[0] + 1
+                continue
+            i += 1
+        res["recuo_alvo"] = ops
+
+        # B) RECUO com saida movel: sai quando FECHAR abaixo da amarela do 4h (deixa o lucro correr)
+        ops, i = [], 100
+        while i < n:
+            a = avaliar(ctx, i, "compra")
+            if a and a["sinal"]:
+                s = _sair(c4, i, a["stop"], lambda k: ama4[k] is not None and c4[k]["c"] < ama4[k])
+                if not s:
+                    break
+                ops.append(_op(c4, i, s[0], a["preco"], a["stop"], s[1], fech))
+                i = s[0] + 1
+                continue
+            i += 1
+        res["recuo_movel"] = ops
+
+        # C) ROMPIMENTO do topo das ultimas 20 velas (com o diario a favor), stop 2 ATR
+        def rompeu(i):
+            return i >= 100 and at[i] and tendencia(i) and \
+                c4[i]["c"] > max(x["h"] for x in c4[i - 20:i]) and c4[i]["c"] > c4[i]["o"]
+
+        for nome, movel in (("rompe_alvo", False), ("rompe_movel", True)):
+            ops, i = [], 100
+            while i < n:
+                if rompeu(i):
+                    ent = c4[i]["c"]
+                    stop = ent - 2 * at[i]
+                    if (ent - stop) / ent * 100 > EST_STOP_MAX or stop <= 0:
+                        i += 1
+                        continue
+                    if movel:   # sai quando fechar abaixo do fundo das ultimas 10 velas
+                        s = _sair(c4, i, stop, lambda k: k >= 10 and c4[k]["c"] < min(x["l"] for x in c4[k - 10:k]))
+                    else:
+                        s = _sair(c4, i, stop, None, ent + 2 * (ent - stop))
+                    if not s:
+                        break
+                    ops.append(_op(c4, i, s[0], ent, stop, s[1], fech))
+                    i = s[0] + 1
+                    continue
+                i += 1
+            res[nome] = ops
+
+        # D) TENDENCIA NO DIARIO: entra quando o diario vira (azul 20 acima da amarela 50 e preco acima),
+        #    sai quando FECHAR abaixo da amarela 50 do diario. Pouquissimas operacoes.
+        fd = [x["c"] for x in c1d]
+        e20, e50 = mme(fd, 20), mme(fd, 50)
+        atd = atr(c1d)
+        fech_d = lambda ms: datetime.fromtimestamp(ms / 1000, BRASILIA) + timedelta(days=1)
+        ops, i, nd = [], 60, len(c1d)
+        while i < nd:
+            ok = e50[i] and e20[i] and atd[i] and fd[i] > e50[i] and e20[i] > e50[i]
+            antes = e50[i - 1] and e20[i - 1] and fd[i - 1] > e50[i - 1] and e20[i - 1] > e50[i - 1]
+            if ok and not antes:
+                ent = fd[i]
+                stop = ent - 2 * atd[i]
+                if (ent - stop) / ent * 100 <= 15 and stop > 0:
+                    s = _sair(c1d, i, stop, lambda k: c1d[k]["c"] < e50[k])
+                    if not s:
+                        break
+                    ops.append(_op(c1d, i, s[0], ent, stop, s[1], fech_d))
+                    i = s[0] + 1
+                    continue
+            i += 1
+        res["diario"] = ops
+
+        ini_ms = c4[100]["abre"]
+        res["_hold"] = (c4[-1]["c"] / next(x["c"] for x in c4 if x["abre"] >= ini_ms) - 1) * 100
+        res["_ini"], res["_fim"] = fech(c4[100]["abre"]), fech(c4[-1]["abre"])
+        return res
+    finally:
+        ENT_MS, CONF_MS, ALVO_X, STOP_MAX_PCT = velhos
+
+
+NOMES_EST = {
+    "recuo_alvo": "Recuo até a média, alvo 2x (a de hoje)",
+    "recuo_movel": "Recuo até a média, saída móvel",
+    "rompe_alvo": "Rompimento de topo, alvo 2x",
+    "rompe_movel": "Rompimento de topo, saída móvel",
+    "diario": "Tendência no diário (médias)",
+}
+
+
+def _med_est(ops, dias, meio, taxa):
+    for o in ops:
+        o["R_liq"] = o["R"] - taxa / o["dist_pct"]
+    m = medir_auto(ops, dias, meio)
+    m["R0"] = sum(o["R"] for o in ops)
+    return m
+
+
+def rodar_backtest_estrategias():
+    enviar_telegram(
+        "🧠 Backtest de ESTRATÉGIAS (v4) começou.\n"
+        f"Compara 5 jeitos de operar no 4 horas (com o diário de filtro), últimos {EST_DIAS // 365} anos, "
+        "em BTC e ETH, só compra, com taxas. Leva uns minutos."
+    )
+    dados = {}
+    for par in EST_PARES:
+        c4 = baixar_candles(par, "4h", EST_DIAS * 6 + 150)
+        c1d = baixar_candles(par, "1d", EST_DIAS + 120)
+        dados[par] = estrategias_par(c4, c1d)
+    tab = {}
+    for par, r in dados.items():
+        dias = (r["_fim"] - r["_ini"]).days or 1
+        meio = r["_ini"] + (r["_fim"] - r["_ini"]) / 2
+        for est in NOMES_EST:
+            tab[(par, est, "normal")] = _med_est([dict(o) for o in r[est]], dias, meio, TAXA_IDA_VOLTA_PCT)
+            tab[(par, est, "bnb")] = _med_est([dict(o) for o in r[est]], dias, meio, TAXA_BNB_PCT)
+
+    def aprovada(est):
+        b, e = tab[("BTCUSDT", est, "normal")], tab[("ETHUSDT", est, "normal")]
+        return b["n"] >= 20 and b["R"] > 0 and b["R1"] > 0 and b["R2"] > 0 and e["R"] > 0
+
+    with open(ARQ_EST, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["par", "estrategia", "taxa", "operacoes", "por_mes", "acerto_pct", "R_total",
+                    "R_sem_taxa", "R_por_op", "stop_tipico_pct", "pior_sequencia", "maior_queda_R",
+                    "R_1a_metade", "R_2a_metade", "aprovada"])
+        for (par, est, tx), x in tab.items():
+            w.writerow([par, NOMES_EST[est], tx, x["n"], f"{x['mes']:.1f}", f"{x['acerto']:.1f}",
+                        f"{x['R']:.2f}", f"{x['R0']:.2f}", f"{x['Rop']:.3f}", f"{x['stop']:.2f}",
+                        x["seq"], f"{x['queda']:.2f}", f"{x['R1']:.2f}", f"{x['R2']:.2f}",
+                        "sim" if aprovada(est) else "nao"])
+
+    msgs = []
+    for par in EST_PARES:
+        r = dados[par]
+        t = (f"🧠 {nome(par)} – {r['_ini']:%d/%m/%Y} a {r['_fim']:%d/%m/%Y}\n"
+             f"Só comprar e segurar (buy and hold): {r['_hold']:+.0f}% no período\n".replace(".", ","))
+        for nm in NOMES_EST:
+            x = tab[(par, nm, "normal")]
+            t += f"\n• {NOMES_EST[nm]}\n   {fmt_auto(x)}\n"
+        msgs.append(t)
+    ap = [nm for nm in NOMES_EST if aprovada(nm)]
+    rank = sorted(NOMES_EST, key=lambda nm: tab[("BTCUSDT", nm, "normal")]["R"]
+                  + tab[("ETHUSDT", nm, "normal")]["R"], reverse=True)
+    t = "🏆 RANKING (BTC + ETH, taxa normal)\n"
+    for pos, nm in enumerate(rank, 1):
+        b, e = tab[("BTCUSDT", nm, "normal")], tab[("ETHUSDT", nm, "normal")]
+        t += (f"{pos}. {NOMES_EST[nm]}: BTC {_br(b['R'])}R | ETH {_br(e['R'])}R"
+              f"{'  ✅ APROVADA' if nm in ap else ''}\n")
+    if ap:
+        melhor = max(ap, key=lambda nm: tab[("BTCUSDT", nm, "normal")]["R"])
+        t += (f"\n🟢 Melhor aprovada: {NOMES_EST[melhor]}.\n"
+              "Lucro no BTC com taxa, nas duas metades, e também no ETH. Candidata pra Testnet.")
+    else:
+        t += "\n🔴 Nenhuma passou nas 3 provas (lucro no BTC, nas duas metades e no ETH)."
+    t += ("\n\nComo ler:\n• 1R = US$ 10 numa banca de US$ 1.000 com 1% de risco.\n"
+          "• Saída móvel = sem alvo fixo: segura enquanto a tendência continua.\n"
+          "• O ETH serve de prova: se só funciona no BTC, pode ser sorte.\n"
+          "• Buy and hold mostra quanto daria só comprar e esperar (sem stop).\n"
+          "• Passado não garante futuro. Tudo salvo em backtest_estrategias.csv.")
+    msgs.append(t)
+    for m in msgs:
+        enviar_em_partes("", m.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -1781,7 +2014,10 @@ if __name__ == "__main__":
         loop()
     elif "--filtros" in sys.argv or (manual and modo == "filtros"):
         rodar_backtest_filtros()
-    elif "--auto" in sys.argv or (manual and modo == "backtest"):
+    elif "--estrategias" in sys.argv or (manual and modo == "backtest"):
+        # v4: compara estrategias diferentes (recuo, rompimento, saida movel, diario)
+        rodar_backtest_estrategias()
+    elif "--auto" in sys.argv:
         # Etapa 1 da automacao: so BTC, 1 ano, com as travas do robo
         rodar_backtest_automacao()
     elif "--backtest" in sys.argv:
