@@ -2187,6 +2187,179 @@ def rodar_backtest_ajuste():
 
 
 # ============================================================
+# ESPELHO pra VENDA (v6): rompimento de FUNDO com o diario em baixa.
+# Venda so existe em futuros (no spot nao da pra vender o que nao tem).
+# Compara: so compra x so venda x compra + venda juntas.
+# ============================================================
+
+VD_PADRAO = (20, 20, 2.0)   # a recomendada pra compra (topo/fundo 20, saida 20, stop 2 ATR)
+ARQ_VD = os.path.join(PASTA, "backtest_venda.csv")
+
+
+def _tend_baixa(c4, c1d):
+    global ENT_MS, CONF_MS
+    velhos = (ENT_MS, CONF_MS)
+    ENT_MS, CONF_MS = 4 * MS_1H, 24 * MS_1H
+    try:
+        ctx = preparar(c1d, c4)
+    finally:
+        ENT_MS, CONF_MS = velhos
+    idx, ama_d, f_d = ctx["idx1h"], ctx["amarela_1h"], ctx["f1h"]
+    return [j >= 1 and ama_d[j] is not None and ama_d[j - 1] is not None
+            and f_d[j] < ama_d[j] and ama_d[j] < ama_d[j - 1] for j in idx]
+
+
+def _rompe_venda(c4, tend_b, at, n_fundo, n_saida, k_atr):
+    """Espelho: vende quando fecha vela vermelha abaixo do fundo das ultimas n velas.
+    Stop acima; sai quando FECHAR acima do topo das ultimas n_saida velas."""
+    ops, i, n = [], 100, len(c4)
+    fech = lambda ms: datetime.fromtimestamp(ms / 1000, BRASILIA) + timedelta(hours=4)
+    while i < n:
+        c = c4[i]
+        if tend_b[i] and at[i] and c["c"] < c["o"] and c["c"] < min(x["l"] for x in c4[i - n_fundo:i]):
+            ent = c["c"]
+            stop = ent + k_atr * at[i]
+            if (stop - ent) / ent * 100 <= EST_STOP_MAX:
+                saida = None
+                for k in range(i + 1, n):
+                    if c4[k]["h"] >= stop:
+                        saida = (k, max(stop, c4[k]["o"]))
+                        break
+                    if c4[k]["c"] > max(x["h"] for x in c4[k - n_saida:k]):
+                        saida = (k, c4[k]["c"])
+                        break
+                if not saida:
+                    break
+                k, px = saida
+                risco = stop - ent
+                ops.append({"i": i, "k": k, "R": (ent - px) / risco, "dist_pct": risco / ent * 100,
+                            "quando": fech(c["abre"]), "resultado": "ganho" if ent > px else "perda",
+                            "preco": ent, "stop": stop, "t_ent": c["abre"], "t_sai": c4[k]["abre"],
+                            "lado": "venda"})
+                i = k + 1
+                continue
+        i += 1
+    return ops
+
+
+def rodar_backtest_venda():
+    enviar_telegram(
+        f"🪞 ESPELHO pra VENDA (v6) começou: rompimento de FUNDO com o diário em baixa, "
+        f"{len(AJ_PARES)} moedas, 4h, últimos {EST_DIAS // 365} anos, com taxa.\n"
+        "Compara só compra, só venda e as duas juntas. Leva uns minutos."
+    )
+    base = {}
+    for par in AJ_PARES:
+        try:
+            c4 = baixar_candles(par, "4h", EST_DIAS * 6 + 150)
+            c1d = baixar_candles(par, "1d", EST_DIAS + 120)
+        except Exception as e:
+            print("Erro em", par, e)
+            continue
+        if len(c4) < 2000 or len(c1d) < 300:
+            continue
+        tend, at = _prep_rompe(c4, c1d)
+        base[par] = (c4, tend, _tend_baixa(c4, c1d), at)
+    if not base:
+        raise RuntimeError("Venda: nenhuma moeda foi lida.")
+    t_ini = max(v[0][100]["abre"] for v in base.values())
+    t_fim = min(v[0][-1]["abre"] for v in base.values())
+    ini = datetime.fromtimestamp(t_ini / 1000, BRASILIA)
+    fim = datetime.fromtimestamp(t_fim / 1000, BRASILIA)
+    dias = max(1, (fim - ini).days)
+    meio = ini + (fim - ini) / 2
+    nmoedas = len(base)
+
+    vendas = {}
+    for nt in AJ_TOPO:
+        for ns in AJ_SAIDA:
+            for ka in AJ_ATR:
+                vendas[(nt, ns, ka)] = {
+                    par: _liq([o for o in _rompe_venda(c4, tb, at, nt, ns, ka) if o["t_ent"] >= t_ini])
+                    for par, (c4, tu, tb, at) in base.items()}
+    compras = {par: _liq([dict(o, lado="compra") for o in _rompe(c4, tu, at, *VD_PADRAO) if o["t_ent"] >= t_ini])
+               for par, (c4, tu, tb, at) in base.items()}
+
+    def tot(pp):
+        t = medir_auto(sorted((o for ops in pp.values() for o in ops), key=lambda o: o["t_sai"]), dias, meio)
+        t["moedas_lucro"] = sum(1 for ops in pp.values() if sum(o["R_liq"] for o in ops) > 0)
+        return t
+
+    def robusta(t):
+        return t["R"] > 0 and t["R1"] > 0 and t["R2"] > 0 and t["moedas_lucro"] >= 0.7 * nmoedas
+
+    grade = {cfg: tot(pp) for cfg, pp in vendas.items()}
+    n_rob = sum(1 for t in grade.values() if robusta(t))
+    vp = vendas[VD_PADRAO]
+
+    def por_ano(ops):
+        anos = {}
+        for o in ops:
+            y = datetime.fromtimestamp(o["t_sai"] / 1000, BRASILIA).year
+            anos[y] = anos.get(y, 0) + o["R_liq"]
+        return " | ".join(f"{y}: {_br(v, 0)}" for y, v in sorted(anos.items()))
+
+    carts = {}
+    for mp in AJ_MAX_POSICOES:
+        so_c = _carteira(compras, mp)
+        so_v = _carteira(vp, mp)
+        juntas = _carteira({p: compras[p] + vp[p] for p in base}, mp)
+        carts[mp] = [("Só compra", so_c), ("Só venda", so_v), ("Compra + venda", juntas)]
+
+    with open(ARQ_VD, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["teste", "par", "operacoes", "acerto_pct", "R_total", "R_1a_metade", "R_2a_metade",
+                    "pior_sequencia", "maior_queda_R", "moedas_com_lucro", "robusta"])
+        for cfg, t in grade.items():
+            w.writerow([f"venda {cfg[0]}/{cfg[1]}/{cfg[2]:g}", "TODAS", t["n"], f"{t['acerto']:.1f}",
+                        f"{t['R']:.2f}", f"{t['R1']:.2f}", f"{t['R2']:.2f}", t["seq"], f"{t['queda']:.2f}",
+                        t["moedas_lucro"], "sim" if robusta(t) else "nao"])
+        for par, ops in vp.items():
+            x = medir_auto(ops, dias, meio)
+            w.writerow(["venda 20/20/2", par, x["n"], f"{x['acerto']:.1f}", f"{x['R']:.2f}",
+                        f"{x['R1']:.2f}", f"{x['R2']:.2f}", x["seq"], f"{x['queda']:.2f}", "", ""])
+        for mp, lst in carts.items():
+            for nm, ops in lst:
+                x = medir_auto(ops, dias, meio)
+                w.writerow([f"carteira max {mp}: {nm}", "TODAS", x["n"], f"{x['acerto']:.1f}", f"{x['R']:.2f}",
+                            f"{x['R1']:.2f}", f"{x['R2']:.2f}", x["seq"], f"{x['queda']:.2f}", "", por_ano(ops)])
+
+    t1 = (f"🪞 VENDA (espelho) – fundo de 20 velas, saída no topo de 20, stop 2 ATR\n"
+          f"{ini:%d/%m/%Y} a {fim:%d/%m/%Y}, com taxa\n\n")
+    for par, ops in sorted(vp.items(), key=lambda kv: -sum(o["R_liq"] for o in kv[1])):
+        x = medir_auto(ops, dias, meio)
+        t1 += (f"{'✅' if x['R'] > 0 else '❌'} {nome(par)}: {x['n']} op | acerto {x['acerto']:.0f}% | "
+               f"{_br(x['R'])}R\n")
+    tv = grade[VD_PADRAO]
+    t1 += (f"\nMoedas com lucro: {tv['moedas_lucro']} de {nmoedas}\nTodas juntas: {_br(tv['R'])}R "
+           f"(metades {_br(tv['R1'])} / {_br(tv['R2'])})\n\n"
+           f"🎛️ Variações robustas da venda: {n_rob} de {len(grade)}")
+    t2 = "💼 CARTEIRA – o robô nas 12 moedas\n"
+    for mp, lst in carts.items():
+        t2 += f"\nNo máximo {mp} abertas ao mesmo tempo:\n"
+        for nm, ops in lst:
+            x = medir_auto(ops, dias, meio)
+            t2 += (f"• {nm}: {x['n']} op | acerto {x['acerto']:.0f}% | {_br(x['R'])}R | "
+                   f"queda máx {_br(x['queda']).lstrip('+')}R | pior seq {x['seq']}\n"
+                   f"   por ano: {por_ano(ops)}\n")
+    c3 = medir_auto(carts[3][0][1], dias, meio)
+    j3 = medir_auto(carts[3][2][1], dias, meio)
+    if robusta(tv) and j3["R"] > c3["R"] and j3["queda"] <= c3["queda"] * 1.1:
+        concl = "🟢 A venda AJUDA: somar as duas melhora o resultado sem aumentar a queda."
+    elif tv["R"] > 0:
+        concl = "🟡 A venda dá algum lucro, mas não melhora com clareza a carteira só de compra."
+    else:
+        concl = "🔴 A venda NÃO funcionou. Melhor ficar só na compra."
+    t3 = ("🧭 CONCLUSÃO\n" + concl +
+          "\n\nLembretes:\n• Venda só existe em FUTUROS (no spot não dá). Lá tem taxa de financiamento "
+          "(funding), que este teste não conta.\n• Em futuros, usar alavancagem 1x (sem alavancagem de verdade).\n"
+          "• 1R = o que arrisca por operação. Com risco de 0,5%, 1R = US$ 5 numa banca de US$ 1.000.\n"
+          "• Tudo salvo em backtest_venda.csv.")
+    for m in (t1, t2, t3):
+        enviar_em_partes("", m.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -2209,7 +2382,10 @@ if __name__ == "__main__":
         loop()
     elif "--filtros" in sys.argv or (manual and modo == "filtros"):
         rodar_backtest_filtros()
-    elif "--ajuste" in sys.argv or (manual and modo == "backtest"):
+    elif "--venda" in sys.argv or (manual and modo == "backtest"):
+        # v6: espelho pra venda (rompimento de fundo) + carteira compra e venda
+        rodar_backtest_venda()
+    elif "--ajuste" in sys.argv:
         # v5: ajuste do rompimento em 12 moedas + carteira
         rodar_backtest_ajuste()
     elif "--estrategias" in sys.argv:
