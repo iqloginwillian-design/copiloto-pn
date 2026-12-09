@@ -1,0 +1,9 @@
+teste,operacoes,por_mes,acerto_pct,R_total_com_taxas,R_por_op,pior_sequencia,maior_queda_R,R_1a_metade,R_2a_metade,veredito
+Base (filtros de hoje),355,29.1,29.8,-162.68,-0.458,12,162.68,-84.40,-78.28,
++ só na janela 20h–22h30,95,7.8,25.0,-58.76,-0.619,9,60.17,-27.33,-31.44,❌ atrapalha
++ nota mínima 7,10,0.8,37.5,-2.16,-0.216,3,2.36,-0.67,-1.49,🤷 pouca amostra
++ força relativa,228,18.7,26.8,-118.93,-0.522,9,118.93,-48.32,-70.62,❌ atrapalha
++ espaço até o alvo,102,8.4,28.6,-38.07,-0.373,11,39.02,-16.66,-21.41,✅ AJUDA
++ amarela bem inclinada,115,9.4,29.4,-49.94,-0.434,10,52.89,-30.16,-19.78,➖ quase não muda
++ qualidade do recuo,88,7.2,37.8,-14.83,-0.169,6,16.66,-14.97,0.14,✅ AJUDA
+Melhor combinação: qualidade do recuo,88,7.2,37.8,-14.83,-0.169,6,16.66,-14.97,0.14,
