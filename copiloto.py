@@ -1502,6 +1502,8 @@ def rodar_backtest_filtros():
 
 AUTO_DIAS = 365             # 15 min: 1 ano
 AUTO_DIAS_1H = 730          # 1 hora: 2 anos (da menos operacao, precisa de mais tempo)
+AUTO_DIAS_4H = 1460         # 4 horas: 4 anos
+STOP_MAX_4H_PCT = 6.0       # no 4 horas o stop natural e maior (o risco continua 1% pelo tamanho da posicao)
 AUTO_MAX_DIA = 3            # no maximo 3 operacoes por dia
 AUTO_PERDAS_PARA = 2        # 2 perdas seguidas = para no dia
 AUTO_BANCA = 1000           # banca de treino (US$)
@@ -1614,14 +1616,25 @@ def _veredito(x, base):
     return "✅ AJUDA" if x["R"] >= base["R"] else "🤔 melhora a média, mas corta operação demais"
 
 
-def _cenario(rotulo, tf_ent, tf_conf, ms_ent, ms_conf, dias):
+_CACHE = {}
+
+
+def _baixar_cache(tf, qtd):
+    if (tf, qtd) not in _CACHE:
+        _CACHE[(tf, qtd)] = baixar_candles("BTCUSDT", tf, qtd)
+    return _CACHE[(tf, qtd)]
+
+
+def _cenario(rotulo, tf_ent, tf_conf, ms_ent, ms_conf, dias, alvo=2.0, stop_max=2.0):
     """Baixa os candles, marca os sinais e testa tudo num par de tempos."""
-    global ENT_MS, CONF_MS
+    global ENT_MS, CONF_MS, ALVO_X, STOP_MAX_PCT
+    velhos = (ALVO_X, STOP_MAX_PCT)
     ENT_MS, CONF_MS = ms_ent, ms_conf
+    ALVO_X, STOP_MAX_PCT = alvo, stop_max
     por_dia_ent = int(86400000 / ms_ent)
     por_dia_conf = int(86400000 / ms_conf)
-    c_ent = baixar_candles("BTCUSDT", tf_ent, dias * por_dia_ent + 150)
-    c_conf = baixar_candles("BTCUSDT", tf_conf, dias * por_dia_conf + 100)
+    c_ent = _baixar_cache(tf_ent, dias * por_dia_ent + 150)
+    c_conf = _baixar_cache(tf_conf, dias * por_dia_conf + 100)
     if len(c_ent) < 1000 or len(c_conf) < 200:
         raise RuntimeError(f"Poucos candles do BTC em {rotulo}.")
     d = (c_ent[-1]["abre"] - c_ent[100]["abre"]) / 86400000
@@ -1661,19 +1674,23 @@ def _cenario(rotulo, tf_ent, tf_conf, ms_ent, ms_conf, dias):
     out["combo_bnb"] = med(combo, taxa=TAXA_BNB_PCT)
     out["combo_livre"] = med(combo, travas=False)
     ENT_MS, CONF_MS = MS_15M, MS_1H
+    ALVO_X, STOP_MAX_PCT = velhos
     return out
 
 
 def rodar_backtest_automacao():
     enviar_telegram(
-        "🤖 Backtest da AUTOMAÇÃO (versão 2) começou: só BTC, só compra.\n"
-        f"Compara 15 min + 1h (último ano) com 1h + 4h (últimos {AUTO_DIAS_1H // 365} anos).\n"
+        "🤖 Backtest da AUTOMAÇÃO (versão 3) começou: só BTC, só compra.\n"
+        f"Compara 1h + 4h ({AUTO_DIAS_1H // 365} anos) com alvo 2x e 3x o stop, "
+        f"e 4h + diário ({AUTO_DIAS_4H // 365} anos) com alvo 2x e 3x.\n"
         f"Testa com e sem as travas e com a taxa normal ({TAXA_IDA_VOLTA_PCT:g}%) e com desconto "
         f"em BNB ({TAXA_BNB_PCT:g}%). Leva uns minutos."
     )
     cens = [
-        _cenario("15 min + 1h", "15m", "1h", MS_15M, MS_1H, AUTO_DIAS),
-        _cenario("1h + 4h", "1h", "4h", MS_1H, 4 * MS_1H, AUTO_DIAS_1H),
+        _cenario("1h + 4h, alvo 2x", "1h", "4h", MS_1H, 4 * MS_1H, AUTO_DIAS_1H, 2.0, STOP_MAX_PCT),
+        _cenario("1h + 4h, alvo 3x", "1h", "4h", MS_1H, 4 * MS_1H, AUTO_DIAS_1H, 3.0, STOP_MAX_PCT),
+        _cenario("4h + diário, alvo 2x", "4h", "1d", 4 * MS_1H, 24 * MS_1H, AUTO_DIAS_4H, 2.0, STOP_MAX_4H_PCT),
+        _cenario("4h + diário, alvo 3x", "4h", "1d", 4 * MS_1H, 24 * MS_1H, AUTO_DIAS_4H, 3.0, STOP_MAX_4H_PCT),
     ]
 
     with open(ARQ_AUTO, "w", newline="") as f:
@@ -1704,7 +1721,7 @@ def rodar_backtest_automacao():
                             o["resultado"], f"{o['R']:.2f}"] + [int(o["m"][e]) for e in EXTRAS_AUTO])
 
     # mensagem 1: o resumo lado a lado
-    t1 = "🤖 BACKTEST DA AUTOMAÇÃO v2 – BTC, só compra, alvo 2x o stop\n"
+    t1 = "🤖 BACKTEST DA AUTOMAÇÃO v3 – BTC, só compra\n"
     for c in cens:
         t1 += (f"\n📍 {c['rotulo'].upper()} ({c['ini']:%d/%m/%Y} a {c['fim']:%d/%m/%Y})\n"
                f"Base, com travas e taxa normal:\n   {fmt_auto(c['base'])}\n"
@@ -1731,6 +1748,7 @@ def rodar_backtest_automacao():
     else:
         concl = "🔴 Nenhum tempo deu lucro com taxas. Ainda não é hora da Testnet."
     msgs.append("🧭 CONCLUSÃO\n" + concl + "\n\nComo ler:\n"
+                "• Alvo 2x precisa acertar mais de 33% pra empatar; alvo 3x, mais de 25% (antes das taxas).\n"
                 "• R = o que você arriscou. 1R = US$ 10 numa banca de US$ 1.000 com 1% de risco.\n"
                 "• 'Sem taxa seria' mostra quanto a taxa está comendo.\n"
                 "• Travas = máx. 3 por dia e 2 perdas seguidas para o dia.\n"
