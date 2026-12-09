@@ -2360,6 +2360,151 @@ def rodar_backtest_venda():
 
 
 # ============================================================
+# TODAS AS MOEDAS (v7): o rompimento de topo oficial (20/20/2 ATR, 4h + diario)
+# em TODOS os pares USDT da Binance, com taxa. Compara com as 12 oficiais.
+# ============================================================
+
+TD_MIN_DIAS = 180           # moeda com menos de 6 meses de historico fica de fora
+TD_LEITORES = 6             # quantas moedas baixa ao mesmo tempo
+ARQ_TD = os.path.join(PASTA, "backtest_todas.csv")
+
+
+def _um_par_todas(par, t_ini):
+    c4 = baixar_candles(par, "4h", EST_DIAS * 6 + 150)
+    if len(c4) < TD_MIN_DIAS * 6:
+        return None
+    c1d = baixar_candles(par, "1d", EST_DIAS + 120)
+    if len(c1d) < 60:
+        return None
+    tend, at = _prep_rompe(c4, c1d)
+    ops = _liq([o for o in _rompe(c4, tend, at, *VD_PADRAO) if o["t_ent"] >= t_ini])
+    for o in ops:
+        o["par"] = par
+    dias = (c4[-1]["abre"] - max(c4[100]["abre"], t_ini)) / 86400000
+    return {"ops": ops, "dias": dias, "inicio": c4[0]["abre"]}
+
+
+def rodar_backtest_todas():
+    from concurrent.futures import ThreadPoolExecutor
+    pares = listar_pares(top=0)
+    vol = volumes_24h()
+    pares.sort(key=lambda p: vol.get(p, 0), reverse=True)
+    rank = {p: i + 1 for i, p in enumerate(pares)}
+    enviar_telegram(
+        f"🌍 TODAS AS MOEDAS (v7) começou: rompimento de topo (20/20/2 ATR, 4h + diário) em "
+        f"{len(pares)} pares USDT da Binance, últimos {EST_DIAS // 365} anos, com taxa.\n"
+        "Pode levar uns 10 a 20 minutos."
+    )
+    agora = time.time() * 1000
+    t_ini = agora - EST_DIAS * 86400000 + 100 * MS_1H * 4
+    t_fim = agora
+    ini = datetime.fromtimestamp(t_ini / 1000, BRASILIA)
+    fim = datetime.fromtimestamp(t_fim / 1000, BRASILIA)
+    meio = ini + (fim - ini) / 2
+    dias_tot = (fim - ini).days
+
+    res, falhas = {}, []
+
+    def tarefa(par):
+        try:
+            return par, _um_par_todas(par, t_ini), None
+        except Exception as e:
+            return par, None, str(e)[:120]
+
+    with ThreadPoolExecutor(max_workers=TD_LEITORES) as ex:
+        for par, r, erro in ex.map(tarefa, pares):
+            if erro:
+                falhas.append(par)
+            elif r:
+                res[par] = r
+    if not res:
+        raise RuntimeError("Todas as moedas: nenhuma foi lida.")
+
+    por_par = {}
+    for par, r in res.items():
+        x = medir_auto(r["ops"], max(1, r["dias"]), meio)
+        x["dias"] = r["dias"]
+        por_par[par] = x
+
+    grupos = [("As 12 oficiais", [p for p in AJ_PARES if p in res]),
+              ("Top 13 a 50 em volume", [p for p in res if 13 <= rank.get(p, 999) <= 50 and p not in AJ_PARES]),
+              ("Top 51 a 100", [p for p in res if 51 <= rank.get(p, 999) <= 100 and p not in AJ_PARES]),
+              ("Da 101ª em diante", [p for p in res if rank.get(p, 999) > 100 and p not in AJ_PARES])]
+
+    def resumo_grupo(lista):
+        if not lista:
+            return None
+        lucro = sum(1 for p in lista if por_par[p]["R"] > 0)
+        tot = sum(por_par[p]["R"] for p in lista)
+        nops = sum(por_par[p]["n"] for p in lista)
+        return {"moedas": len(lista), "lucro": lucro, "R": tot, "n": nops,
+                "Rop": tot / nops if nops else 0.0}
+
+    top50 = [p for p in res if rank.get(p, 999) <= 50]
+    carteiras = []
+    for nm, lista in [("12 oficiais", [p for p in AJ_PARES if p in res]), ("Top 50 em volume", top50),
+                      (f"Todas ({len(res)})", list(res))]:
+        for mp in AJ_MAX_POSICOES:
+            ops = _carteira({p: [dict(o) for o in res[p]["ops"]] for p in lista}, mp)
+            carteiras.append((nm, mp, medir_auto(ops, max(1, dias_tot), meio), ops))
+
+    with open(ARQ_TD, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["par", "rank_volume_24h", "dias_testados", "operacoes", "acerto_pct", "R_total",
+                    "R_por_op", "R_1a_metade", "R_2a_metade", "pior_sequencia", "maior_queda_R"])
+        for p, x in sorted(por_par.items(), key=lambda kv: kv[1]["R"], reverse=True):
+            w.writerow([p, rank.get(p, ""), f"{x['dias']:.0f}", x["n"], f"{x['acerto']:.1f}", f"{x['R']:.2f}",
+                        f"{x['Rop']:.3f}", f"{x['R1']:.2f}", f"{x['R2']:.2f}", x["seq"], f"{x['queda']:.2f}"])
+        w.writerow([])
+        w.writerow(["carteira", "max_abertas", "operacoes", "acerto_pct", "R_total", "R_1a_metade",
+                    "R_2a_metade", "pior_sequencia", "maior_queda_R", "por_ano"])
+        for nm, mp, x, ops in carteiras:
+            anos = {}
+            for o in ops:
+                y = datetime.fromtimestamp(o["t_sai"] / 1000, BRASILIA).year
+                anos[y] = anos.get(y, 0) + o["R_liq"]
+            w.writerow([nm, mp, x["n"], f"{x['acerto']:.1f}", f"{x['R']:.2f}", f"{x['R1']:.2f}",
+                        f"{x['R2']:.2f}", x["seq"], f"{x['queda']:.2f}",
+                        " | ".join(f"{y}: {v:+.0f}" for y, v in sorted(anos.items()))])
+
+    lucram = sum(1 for x in por_par.values() if x["R"] > 0)
+    t1 = (f"🌍 TODAS AS MOEDAS – {ini:%d/%m/%Y} a {fim:%d/%m/%Y}, com taxa\n"
+          f"Moedas testadas: {len(res)} (fora {len(pares) - len(res) - len(falhas)} com menos de 6 meses"
+          f"{f' e {len(falhas)} com erro' if falhas else ''})\n"
+          f"Deram lucro: {lucram} de {len(res)} ({lucram / len(res) * 100:.0f}%)\n\n")
+    for nm, lista in grupos:
+        g = resumo_grupo(lista)
+        if g:
+            t1 += (f"• {nm}: {g['lucro']} de {g['moedas']} com lucro | {_br(g['R'])}R no total | "
+                   f"{_br(g['Rop'], 2)}R por operação\n")
+    ordem = sorted(por_par.items(), key=lambda kv: kv[1]["R"], reverse=True)
+    t1 += "\n🏅 10 melhores: " + ", ".join(f"{nome(p)} {_br(x['R'], 0)}R" for p, x in ordem[:10])
+    t1 += "\n💀 10 piores: " + ", ".join(f"{nome(p)} {_br(x['R'], 0)}R" for p, x in ordem[-10:])
+    t2 = "💼 CARTEIRAS (o robô operando várias moedas juntas)\n"
+    for nm, mp, x, _ in carteiras:
+        t2 += (f"\n• {nm}, máx. {mp} abertas:\n   {x['n']} op | acerto {x['acerto']:.0f}% | {_br(x['R'])}R | "
+               f"metades {_br(x['R1'])} / {_br(x['R2'])} | queda máx {_br(x['queda']).lstrip('+')}R | "
+               f"pior seq {x['seq']}\n")
+    of = next(x for nm, mp, x, _ in carteiras if nm == "12 oficiais" and mp == 3)
+    td = next(x for nm, mp, x, _ in carteiras if nm.startswith("Todas") and mp == 3)
+    t5 = next(x for nm, mp, x, _ in carteiras if nm == "Top 50 em volume" and mp == 3)
+    melhor = max([("as 12 oficiais", of), ("o top 50", t5), ("todas", td)],
+                 key=lambda kv: (kv[1]["R"] > 0 and kv[1]["R1"] > 0 and kv[1]["R2"] > 0,
+                                 kv[1]["R"] / max(kv[1]["queda"], 1)))
+    t3 = (f"🧭 CONCLUSÃO\nCom máx. 3 abertas, o melhor equilíbrio (lucro ÷ maior queda) foi com {melhor[0]}.\n"
+          f"12 oficiais: {_br(of['R'])}R (queda {_br(of['queda']).lstrip('+')}R) | "
+          f"top 50: {_br(t5['R'])}R (queda {_br(t5['queda']).lstrip('+')}R) | "
+          f"todas: {_br(td['R'])}R (queda {_br(td['queda']).lstrip('+')}R)\n\n"
+          "Cuidados:\n• Moedas que a Binance tirou da lista (muitas caíram até quase zero) não aparecem: "
+          "o resultado de 'todas' fica melhor do que seria na vida real.\n"
+          "• Moeda pequena tem mais rompimento falso e pode ser difícil de vender.\n"
+          "• 1R = o que arrisca por operação (com 0,5% de risco, US$ 5 numa banca de US$ 1.000).\n"
+          "• Tudo salvo em backtest_todas.csv.")
+    for m in (t1, t2, t3):
+        enviar_em_partes("", m.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -2382,7 +2527,10 @@ if __name__ == "__main__":
         loop()
     elif "--filtros" in sys.argv or (manual and modo == "filtros"):
         rodar_backtest_filtros()
-    elif "--venda" in sys.argv or (manual and modo == "backtest"):
+    elif "--todas" in sys.argv or (manual and modo == "backtest"):
+        # v7: rompimento de topo em todas as moedas USDT da Binance
+        rodar_backtest_todas()
+    elif "--venda" in sys.argv:
         # v6: espelho pra venda (rompimento de fundo) + carteira compra e venda
         rodar_backtest_venda()
     elif "--ajuste" in sys.argv:
