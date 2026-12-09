@@ -10,6 +10,8 @@
 #                python copiloto.py --teste     (manda o painel atual no Telegram)
 #                python copiloto.py --backtest  (testa a estrategia no passado + backtest de filtros)
 #                python copiloto.py --filtros   (so o backtest de filtros)
+#                python copiloto.py --auto      (backtest da automacao: so BTC, 1 ano)
+#              No GitHub, o modo "backtest" agora roda o backtest da automacao.
 
 import csv
 import io
@@ -1491,6 +1493,211 @@ def rodar_backtest_filtros():
 
 
 # ============================================================
+# Backtest da AUTOMACAO (Etapa 1): so BTC, so compra, varios meses,
+# com as travas do robo automatico (3 por dia, 2 perdas seguidas para o dia)
+# ============================================================
+
+AUTO_DIAS = 365             # quantos dias para tras (1 ano)
+AUTO_MAX_DIA = 3            # no maximo 3 operacoes por dia
+AUTO_PERDAS_PARA = 2        # 2 perdas seguidas = para no dia
+AUTO_BANCA = 1000           # banca de treino (US$)
+AUTO_RISCO_PCT = 1.0        # risco por operacao
+ARQ_AUTO = os.path.join(PASTA, "backtest_automacao.csv")
+ARQ_AUTO_OPS = os.path.join(PASTA, "backtest_automacao_operacoes.csv")
+
+
+def _dentro_janela(dt):
+    minutos = dt.hour * 60 + dt.minute
+    return (JANELA_INICIO[0] * 60 + JANELA_INICIO[1]) <= minutos <= (JANELA_FIM[0] * 60 + JANELA_FIM[1])
+
+
+def marcar_btc(c1h, c15):
+    """Cada candle em que os filtros de hoje passam: anota os extras e o que aconteceu depois."""
+    ctx = preparar(c1h, c15)
+    btc = mapa_btc(ctx)
+    acum = [0.0]
+    for c in c15:
+        acum.append(acum[-1] + c["v"] * c["c"])
+    lista = []
+    for i in range(100, len(c15)):
+        a = avaliar(ctx, i, "compra")
+        if not a or not a["sinal"]:
+            continue
+        res = desfecho(c15, i, a, "compra")
+        if res is None:
+            continue
+        a["ctx"] = ctx
+        nota = dar_nota(a, acum[i + 1] - acum[max(0, i - 95)])
+        m = extras(ctx, i, "compra", a, btc, eh_btc=True)
+        m["nota7"] = nota >= 7
+        fech = hora_fechamento(c15[i]["abre"])
+        m["janela"] = _dentro_janela(fech)
+        resultado, r, k = res
+        lista.append({"i": i, "k": k, "m": m, "resultado": resultado, "R": r,
+                      "R_liq": r - TAXA_IDA_VOLTA_PCT / a["dist_pct"], "dia": fech.date(),
+                      "quando": fech, "preco": a["preco"], "stop": a["stop"], "alvo": a["alvo"],
+                      "dist_pct": a["dist_pct"], "nota": nota})
+    return lista
+
+
+def simular_auto(lista, ligados):
+    """Uma posicao por vez + travas do robo automatico."""
+    ops, livre = [], 0
+    por_dia, seguidas = {}, {}
+    for s in lista:
+        if s["i"] < livre or not all(s["m"][f] for f in ligados):
+            continue
+        d = s["dia"]
+        if por_dia.get(d, 0) >= AUTO_MAX_DIA or seguidas.get(d, 0) >= AUTO_PERDAS_PARA:
+            continue
+        ops.append(s)
+        livre = s["k"] + 1
+        por_dia[d] = por_dia.get(d, 0) + 1
+        seguidas[d] = seguidas.get(d, 0) + 1 if s["R_liq"] < 0 else 0
+    return ops
+
+
+def medir_auto(ops, dias, meio):
+    g = sum(1 for o in ops if o["resultado"] == "ganho")
+    p = sum(1 for o in ops if o["resultado"] == "perda")
+    rl = sum(o["R_liq"] for o in ops)
+    pico = acum = queda = 0.0
+    seq = pior_seq = 0
+    for o in ops:
+        acum += o["R_liq"]
+        pico = max(pico, acum)
+        queda = max(queda, pico - acum)
+        seq = seq + 1 if o["R_liq"] < 0 else 0
+        pior_seq = max(pior_seq, seq)
+    return {"n": len(ops), "mes": len(ops) / dias * 30,
+            "acerto": g / (g + p) * 100 if g + p else 0.0,
+            "R": rl, "Rop": rl / len(ops) if ops else 0.0,
+            "queda": queda, "seq": pior_seq,
+            "R1": sum(o["R_liq"] for o in ops if o["quando"] < meio),
+            "R2": sum(o["R_liq"] for o in ops if o["quando"] >= meio)}
+
+
+def _br(x, casas=1):
+    return f"{x:+.{casas}f}".replace(".", ",")
+
+
+def fmt_auto(x):
+    usd = x["R"] * AUTO_BANCA * AUTO_RISCO_PCT / 100
+    return (f"{x['n']} operações (~{x['mes']:.0f} por mês) | acerto {x['acerto']:.0f}%\n"
+            f"   Resultado: {_br(x['R'])}R (≈ US$ {_br(usd, 0)} numa banca de US$ {AUTO_BANCA})\n"
+            f"   Por operação: {_br(x['Rop'], 2)}R | pior sequência: {x['seq']} perdas | "
+            f"maior queda: {_br(x['queda']).lstrip('+')}R\n"
+            f"   1ª metade do ano: {_br(x['R1'])}R | 2ª metade: {_br(x['R2'])}R")
+
+
+def rodar_backtest_automacao():
+    enviar_telegram(
+        f"🤖 Backtest da AUTOMAÇÃO começou: só BTC, só compra, últimos {AUTO_DIAS} dias.\n"
+        f"Com taxas ({TAXA_IDA_VOLTA_PCT:g}% ida e volta) e as travas do robô: "
+        f"máx. {AUTO_MAX_DIA} por dia, {AUTO_PERDAS_PARA} perdas seguidas para o dia, "
+        "uma posição por vez. Leva uns minutos."
+    )
+    c15 = baixar_candles("BTCUSDT", "15m", AUTO_DIAS * 96 + 150)
+    c1h = baixar_candles("BTCUSDT", "1h", AUTO_DIAS * 24 + 100)
+    if len(c15) < 2000 or len(c1h) < 500:
+        raise RuntimeError("Backtest da automação: poucos candles do BTC.")
+    dias = (c15[-1]["abre"] - c15[100]["abre"]) / 86400000
+    ini = hora_fechamento(c15[100]["abre"])
+    fim = hora_fechamento(c15[-1]["abre"])
+    meio = ini + (fim - ini) / 2
+    lista = marcar_btc(c1h, c15)
+    print(f"Sinais com os filtros de hoje: {len(lista)}")
+
+    def med(lig):
+        return medir_auto(simular_auto(lista, lig), dias, meio)
+
+    base = med(set())
+    nomes = dict(NOMES_EXTRAS)
+    nomes["nota7"] = "nota mínima 7"
+    nomes["janela"] = "só na janela 20h–22h30"
+    testes = []
+    for f in ["janela", "nota7", "btc", "forca", "espaco", "inclinada", "recuo"]:
+        if f == "btc":
+            continue  # no proprio BTC esse filtro nao faz sentido
+        x = med({f})
+        if x["n"] < MIN_OPERACOES:
+            v = "🤷 pouca amostra"
+        elif x["Rop"] - base["Rop"] < -0.03:
+            v = "❌ atrapalha"
+        elif x["Rop"] - base["Rop"] < 0.03:
+            v = "➖ quase não muda"
+        elif x["R"] >= base["R"]:
+            v = "✅ AJUDA"
+        else:
+            v = "🤔 melhora a média, mas corta operação demais"
+        testes.append((f, x, v))
+
+    # melhor combinacao: vai somando o filtro que mais aumenta o resultado total
+    combo, atual = set(), base
+    while True:
+        melhor = None
+        for f, _, _ in testes:
+            if f in combo:
+                continue
+            x = med(combo | {f})
+            if x["n"] >= MIN_OPERACOES and x["R"] > atual["R"] + 1 and x["Rop"] >= atual["Rop"]:
+                if melhor is None or x["R"] > melhor[1]["R"]:
+                    melhor = (f, x)
+        if not melhor:
+            break
+        combo.add(melhor[0])
+        atual = melhor[1]
+
+    with open(ARQ_AUTO, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["teste", "operacoes", "por_mes", "acerto_pct", "R_total_com_taxas",
+                    "R_por_op", "pior_sequencia", "maior_queda_R", "R_1a_metade", "R_2a_metade",
+                    "veredito"])
+        linhas = [("Base (filtros de hoje)", base, "")]
+        linhas += [(f"+ {nomes[f]}", x, v) for f, x, v in testes]
+        linhas.append(("Melhor combinação: " + (", ".join(nomes[f] for f in sorted(combo)) or "só a base"),
+                       atual, ""))
+        for nm, x, v in linhas:
+            w.writerow([nm, x["n"], f"{x['mes']:.1f}", f"{x['acerto']:.1f}", f"{x['R']:.2f}",
+                        f"{x['Rop']:.3f}", x["seq"], f"{x['queda']:.2f}", f"{x['R1']:.2f}",
+                        f"{x['R2']:.2f}", v])
+    with open(ARQ_AUTO_OPS, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["fechamento_sinal", "preco", "stop", "alvo", "stop_pct", "nota", "resultado",
+                    "R", "R_com_taxas"] + list(lista[0]["m"].keys() if lista else []))
+        for o in lista:
+            w.writerow([o["quando"].strftime("%Y-%m-%d %H:%M"), f"{o['preco']:.2f}", f"{o['stop']:.2f}",
+                        f"{o['alvo']:.2f}", f"{o['dist_pct']:.2f}", o["nota"], o["resultado"],
+                        f"{o['R']:.2f}", f"{o['R_liq']:.3f}"] + [int(v) for v in o["m"].values()])
+
+    if base["R"] > 0 and base["n"] >= MIN_OPERACOES:
+        conclusao = "🟢 A base deu lucro no passado, já contando as taxas."
+    elif base["n"] < MIN_OPERACOES:
+        conclusao = "🟡 Pouca operação pra concluir alguma coisa."
+    else:
+        conclusao = "🔴 A base PERDEU no passado, mesmo antes de pensar em robô. Ainda não é hora da Testnet."
+    t1 = (f"🤖 BACKTEST DA AUTOMAÇÃO – BTC, {ini:%d/%m/%Y} a {fim:%d/%m/%Y}\n"
+          f"Só compra, alvo {ALVO_X:g}x o stop, taxas incluídas, travas do robô ligadas.\n\n"
+          f"📍 BASE (os filtros de hoje, qualquer hora)\n   {fmt_auto(base)}\n\n{conclusao}")
+    t2 = "➕ LIGANDO um filtro extra por vez\n" + "\n".join(
+        f"• {nomes[f]}\n   {fmt_auto(x)}\n   {v}" for f, x, v in testes)
+    t3 = ("🏁 MELHOR COMBINAÇÃO\n"
+          + ("Filtros: " + ", ".join(nomes[f] for f in sorted(combo)) if combo
+             else "Nenhum filtro extra melhorou bem. Fica só a base.")
+          + f"\n   {fmt_auto(atual)}\n\n"
+          "Como ler:\n"
+          "• R = quanto você arriscou. +1R = ganhou o que arriscou; −1R = perdeu.\n"
+          f"• Com risco de {AUTO_RISCO_PCT:g}% numa banca de US$ {AUTO_BANCA}, 1R = US$ "
+          f"{AUTO_BANCA * AUTO_RISCO_PCT / 100:.0f}.\n"
+          "• Pior sequência e maior queda mostram o aperto que você ia passar no caminho.\n"
+          "• As duas metades do ano mostram se funcionou o tempo todo ou só numa fase.\n"
+          "• Passado não garante futuro. Isso é estudo, não promessa.\n"
+          "• Tudo fica salvo em backtest_automacao.csv.")
+    for t in (t1, t2, t3):
+        enviar_em_partes("", t.split("\n"))
+
+
+# ============================================================
 # Ligar
 # ============================================================
 
@@ -1513,7 +1720,10 @@ if __name__ == "__main__":
         loop()
     elif "--filtros" in sys.argv or (manual and modo == "filtros"):
         rodar_backtest_filtros()
-    elif "--backtest" in sys.argv or (manual and modo == "backtest"):
+    elif "--auto" in sys.argv or (manual and modo == "backtest"):
+        # Etapa 1 da automacao: so BTC, 1 ano, com as travas do robo
+        rodar_backtest_automacao()
+    elif "--backtest" in sys.argv:
         rodar_backtest()
         # depois do backtest normal, ja roda o de filtros
         try:
