@@ -1398,3 +1398,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 09/12/2026 03:15,HYPEUSDT,estudo-venda,59.10,59.53,58.24,0.73,
 09/12/2026 05:30,SNDKBUSDT,estudo-venda,86.51,87.43,84.68,1.06,
 09/12/2026 05:30,HBARUSDT,estudo-venda,0.047260,0.047828,0.046124,1.20,
+09/12/2026 07:15,ONDOUSDT,estudo,0.22940,0.22777,0.23266,0.71,
+09/12/2026 07:15,KORUBUSDT,estudo-venda,7.2000,7.2873,7.0254,1.21,
