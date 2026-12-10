@@ -1427,3 +1427,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 09/12/2026 21:45,STRKUSDT,estudo-venda,0.042990,0.043644,0.041683,1.52,
 09/12/2026 21:45,TAOUSDT,estudo-venda,149.20,150.45,146.70,0.84,
 09/12/2026 21:45,ALGOUSDT,estudo-venda,0.093300,0.094594,0.090711,1.39,
+09/12/2026 23:45,ENAUSDT,estudo-venda,0.099400,0.10070,0.096799,1.31,
+09/12/2026 23:45,LTCUSDT,estudo-venda,35.59,35.85,35.08,0.72,
