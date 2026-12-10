@@ -1448,3 +1448,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 10/12/2026 06:00,AVAXUSDT,estudo-venda,5.6900,5.7888,5.4924,1.74,
 10/12/2026 08:00,NVDABUSDT,estudo,133.70,132.57,135.97,0.85,
 10/12/2026 08:00,AAVEUSDT,estudo,93.41,91.62,96.99,1.92,
+10/12/2026 09:30,NEARUSDT,estudo-venda,2.7560,2.8048,2.6584,1.77,
+10/12/2026 09:30,HBARUSDT,estudo-venda,0.048220,0.048579,0.047503,0.74,
