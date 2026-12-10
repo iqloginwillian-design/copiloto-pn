@@ -1469,3 +1469,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 10/12/2026 18:00,SOLUSDT,estudo-venda,58.87,59.71,57.19,1.43,
 10/12/2026 18:00,CRCLBUSDT,estudo-venda,45.93,46.53,44.74,1.30,
 10/12/2026 18:00,AVAXUSDT,estudo-venda,5.6710,5.7487,5.5155,1.37,
+10/12/2026 19:30,LTCUSDT,estudo,36.46,35.80,37.77,1.80,
+10/12/2026 19:30,TRUMPUSDT,estudo-venda,0.74000,0.74775,0.72451,1.05,
