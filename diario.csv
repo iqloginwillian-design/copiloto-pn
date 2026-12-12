@@ -1570,3 +1570,4 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 11/12/2026 20:45,TRUMPUSDT,estudo,0.74700,0.74326,0.75449,0.50,
 11/12/2026 22:30,TAOUSDT,estudo,146.80,145.85,148.69,0.64,
 12/12/2026 00:00,TAOUSDT,estudo,146.50,145.45,148.59,0.71,
+12/12/2026 01:45,PORTALUSDT,estudo-venda,0.018830,0.019129,0.018232,1.59,
