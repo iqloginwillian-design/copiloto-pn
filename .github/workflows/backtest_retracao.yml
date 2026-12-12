@@ -1,0 +1,25 @@
+name: Backtest Retracao M5
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install yfinance pandas numpy
+      - run: python backtest_retracao.py
+      - name: Salvar resultados
+        run: |
+          git config user.name "copiloto-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add retracao_*.csv retracao_*.md
+          git commit -m "Resultados backtest Retracao M5" || echo "nada novo"
+          git push
