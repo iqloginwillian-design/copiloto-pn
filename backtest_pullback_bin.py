@@ -66,20 +66,22 @@ def inventar(freq, n, seed):
     c = 1.10 + np.cumsum(rng.normal(0, 0.0008, n))
     o = np.r_[c[0], c[:-1]]
     r = np.abs(rng.normal(0, 0.0005, n))
+    idx.name = "Datetime"  # igual ao Yahoo
     return pd.DataFrame({"o": o, "h": np.maximum(o, c) + r, "l": np.minimum(o, c) - r, "c": c}, index=idx)
 
 
 def preparar(df, tf_maior):
     """Coloca a tendencia do tempo maior (so com velas JA FECHADAS) em cada vela."""
     d = df.copy()
+    d.index.name = None
     freq = d.index.to_series().diff().mode().iloc[0]
     maior = d["c"].resample(tf_maior).last().dropna()
     ema = maior.ewm(span=20, adjust=False).mean()
     t = pd.DataFrame({"c_m": maior, "ema": ema, "ema_ant": ema.shift(3)})
     t.index = t.index + pd.Timedelta(tf_maior)          # disponivel so quando a vela maior fecha
-    fecha = (d.index + freq).to_series(index=d.index)    # hora que a vela atual fecha
-    m = pd.merge_asof(fecha.rename("t").to_frame().reset_index(), t.reset_index().rename(columns={"index": "t"}),
-                      on="t", direction="backward").set_index(d.index.name or "index")
+    t.index.name = "t"
+    esq = pd.DataFrame({"t": d.index + freq})            # hora que a vela atual fecha
+    m = pd.merge_asof(esq, t.reset_index(), on="t", direction="backward")
     m.index = d.index
     up = (m["ema"] > m["ema_ant"]) & (m["c_m"] > m["ema"])
     dn = (m["ema"] < m["ema_ant"]) & (m["c_m"] < m["ema"])
@@ -151,7 +153,12 @@ def main():
                     info.append(f"{vela} {p}: {len(d)} velas, {d.index[0]:%d/%m/%y} a {d.index[-1]:%d/%m/%y}")
                 else:
                     info.append(f"{vela} {p}: SEM DADOS")
-        prep = {p: preparar(d, tf_m) for p, d in dados.items()}
+        prep = {}
+        for p, d in dados.items():
+            try:
+                prep[p] = preparar(d, tf_m)
+            except Exception as e:
+                info.append(f"{vela} {p}: ERRO ao preparar ({e})")
         for n, exp, conf in itertools.product(NS, EXPS, CONFS):
             tudo = []
             for p, d in prep.items():
