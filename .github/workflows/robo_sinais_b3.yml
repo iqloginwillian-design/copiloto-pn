@@ -1,0 +1,20 @@
+name: Sinais B3
+
+on:
+  schedule:
+    - cron: "30 21 * * 1-5"   # 18:30 de Brasilia (apos o fechamento), dias uteis
+  workflow_dispatch:
+
+jobs:
+  sinais:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install yfinance pandas requests
+      - run: python robo_sinais_b3.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
