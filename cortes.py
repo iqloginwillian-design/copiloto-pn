@@ -7,6 +7,7 @@ Robo de Cortes do Willian
 3. Escolhe os melhores trechos (ou usa os trechos que voce mandar).
 4. Monta cada corte: vertical 1080x1920, sem as pausas, com legenda grande
    e, se quiser, com o gancho no comeco (a frase mais forte do trecho repetida no inicio).
+   Faz tambem uma capa vertical pra cada corte, com o gancho escrito grande.
 5. Manda os cortes e a transcricao no seu Telegram. Postar fica com voce.
 
 Configuracao (vem do GitHub, na tela do "Run workflow"):
@@ -312,8 +313,53 @@ def montar_corte(n, a, b, frases, usar_gancho):
     dur_final = sum(e - s for s, e in pedacos)
     texto_inicio = (gancho["texto"] if gancho else
                     " ".join(p["w"] for p in palavras[:14]))
-    return saida, dur_final, texto_inicio, bool(gancho)
+    tempo_capa = (gancho["s"] + gancho["e"]) / 2 if gancho else pedacos[0][0] + 0.5
+    return saida, dur_final, texto_inicio, bool(gancho), tempo_capa
 
+
+
+# ---------------------------------------------------------------- capa
+def fazer_capa(n, tempo, titulo):
+    """Capa vertical 1080x1920: quadro do video + titulo grande em cima."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance
+    quadro = os.path.join(PASTA, f"quadro_{n}.jpg")
+    rodar(["ffmpeg", "-y", "-ss", f"{tempo:.2f}", "-i", VIDEO, "-frames:v", "1", "-q:v", "2", quadro])
+    img = Image.open(quadro).convert("RGB")
+    W, H = 1080, 1920
+    esc = max(W / img.width, H / img.height)
+    fundo = img.resize((int(img.width * esc / 4) + 1, int(img.height * esc / 4) + 1))
+    fundo = fundo.filter(ImageFilter.GaussianBlur(6)).resize((int(img.width * esc), int(img.height * esc)))
+    fundo = ImageEnhance.Brightness(fundo).enhance(0.6)
+    fundo = fundo.crop(((fundo.width - W) // 2, (fundo.height - H) // 2,
+                        (fundo.width - W) // 2 + W, (fundo.height - H) // 2 + H))
+    frente = img.resize((W, int(img.height * W / img.width)))
+    fundo.paste(frente, (0, (H - frente.height) // 2 + 120))
+    d = ImageDraw.Draw(fundo)
+    fonte_arq = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    texto = re.sub(r"\s+", " ", titulo.upper()).strip()
+    palavras = texto.split()[:12]
+    for tam in (110, 96, 84, 72):
+        fonte = ImageFont.truetype(fonte_arq, tam)
+        linhas, atual = [], ""
+        for p in palavras:
+            teste = (atual + " " + p).strip()
+            if d.textlength(teste, font=fonte) <= W - 120:
+                atual = teste
+            else:
+                linhas.append(atual)
+                atual = p
+        linhas.append(atual)
+        if len(linhas) <= 4:
+            break
+    y = 230
+    for i, linha in enumerate(linhas):
+        cor = (255, 229, 0) if i == 0 else (255, 255, 255)
+        x = (W - d.textlength(linha, font=fonte)) / 2
+        d.text((x, y), linha, font=fonte, fill=cor, stroke_width=9, stroke_fill=(0, 0, 0))
+        y += int(tam * 1.15)
+    saida = os.path.join(PASTA, f"capa_{n}.jpg")
+    fundo.save(saida, quality=90)
+    return saida
 
 # ---------------------------------------------------------------- 5. Telegram
 def telegram(metodo, dados, arquivo=None, campo=None):
@@ -364,7 +410,12 @@ def main():
     resumo = []
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
-        arq, dur, inicio, tem_gancho = montar_corte(n, a, b, frases, usar_gancho)
+        arq, dur, inicio, tem_gancho, tempo_capa = montar_corte(n, a, b, frases, usar_gancho)
+        try:
+            capa = fazer_capa(n, tempo_capa, inicio)
+            telegram("sendPhoto", {"caption": f"Capa do corte {n}"}, capa, "photo")
+        except Exception as e:
+            log(f"Nao consegui fazer a capa {n}: {e}")
         mb = os.path.getsize(arq) / 1e6
         legenda = (f"Corte {n} · trecho {mmss(a)}-{mmss(b)} do original · {dur:.0f}s"
                    f"{' · com gancho' if tem_gancho else ''}\nComeça com: \"{inicio[:200]}\"")
