@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install -q faster-whisper yt-dlp gdown requests
+          pip install -q faster-whisper yt-dlp gdown requests pillow
       - name: Guardar o modelo do Whisper (fica mais rapido da 2a vez)
         uses: actions/cache@v4
         with:
@@ -64,6 +64,7 @@ jobs:
           name: cortes
           path: |
             saida/corte_*.mp4
+            saida/capa_*.jpg
             saida/transcricao.txt
             saida/resumo.txt
           retention-days: 7
