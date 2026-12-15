@@ -1769,3 +1769,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 15/12/2026 12:00,DOGEUSDT,estudo-venda,0.045100,0.045806,0.043688,1.56,
 15/12/2026 12:00,NVDABUSDT,estudo-venda,122.70,124.47,119.15,1.45,
 15/12/2026 12:00,SUIUSDT,estudo-venda,0.54320,0.54955,0.53050,1.17,
+15/12/2026 13:45,NEARUSDT,estudo-venda,2.2810,2.3103,2.2224,1.28,
+15/12/2026 13:45,MSTRBUSDT,estudo-venda,57.17,58.12,55.27,1.66,
+15/12/2026 13:45,WLDUSDT,estudo-venda,0.19170,0.19389,0.18731,1.14,
