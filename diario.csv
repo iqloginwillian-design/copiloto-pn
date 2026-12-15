@@ -1759,3 +1759,7 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 15/12/2026 06:30,LTCUSDT,estudo-venda,38.83,39.23,38.03,1.03,
 15/12/2026 06:30,MUBUSDT,estudo-venda,753.72,759.71,741.74,0.79,
 15/12/2026 06:30,QNTUSDT,estudo-venda,112.47,113.36,110.68,0.79,
+15/12/2026 08:15,LTCUSDT,estudo-venda,38.78,39.16,38.02,0.98,
+15/12/2026 08:15,GOOGLBUSDT,estudo-venda,268.21,269.21,266.21,0.37,
+15/12/2026 08:15,KORUBUSDT,estudo-venda,5.7400,5.8058,5.6084,1.15,
+15/12/2026 08:15,MUBUSDT,estudo-venda,751.28,756.19,741.47,0.65,
