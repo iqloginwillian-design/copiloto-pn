@@ -1862,3 +1862,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 16/12/2026 19:00,SUIUSDT,estudo-venda,0.52240,0.53043,0.50634,1.54,
 16/12/2026 19:00,BCHUSDT,estudo-venda,174.40,176.58,170.05,1.25,
 16/12/2026 19:00,HBARUSDT,estudo-venda,0.044260,0.044504,0.043771,0.55,
+16/12/2026 20:30,HYPEUSDT,estudo,63.07,62.57,64.08,0.80,
+16/12/2026 20:30,SPCXBUSDT,estudo-venda,147.73,148.21,146.77,0.32,
