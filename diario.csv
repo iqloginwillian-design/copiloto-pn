@@ -1974,3 +1974,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 18/12/2026 08:45,SOLUSDT,estudo-venda,55.30,55.60,54.71,0.53,
 18/12/2026 08:45,ZECUSDT,estudo-venda,640.50,644.64,632.21,0.65,
 18/12/2026 08:45,NEARUSDT,estudo-venda,2.2400,2.2543,2.2115,0.64,
+18/12/2026 09:45,LINKUSDT,estudo,7.5720,7.5415,7.6331,0.40,
+18/12/2026 09:45,LTCUSDT,estudo-venda,40.56,40.90,39.88,0.84,
