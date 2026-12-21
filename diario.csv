@@ -2263,3 +2263,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 21/12/2026 17:30,XLMUSDT,estudo-venda,0.11080,0.11171,0.10898,0.82,
 21/12/2026 17:30,GRAMUSDT,estudo-venda,0.72100,0.72673,0.70955,0.79,
 21/12/2026 18:15,CRCLBUSDT,estudo,46.50,45.98,47.53,1.11,
+21/12/2026 19:15,MUBUSDT,estudo-venda,795.65,802.71,781.53,0.89,
+21/12/2026 19:15,PUMPUSDT,estudo-venda,0.0026150,0.0026256,0.0025938,0.41,
