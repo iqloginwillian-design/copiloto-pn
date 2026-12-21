@@ -2251,3 +2251,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 21/12/2026 16:00,LINKUSDT,estudo-venda,7.6600,7.6977,7.5846,0.49,
 21/12/2026 16:00,AAVEUSDT,estudo-venda,91.67,92.12,90.77,0.49,
 21/12/2026 16:00,PHAUSDT,estudo-venda,0.025600,0.025826,0.025148,0.88,
+21/12/2026 16:45,RESOLVUSDT,estudo-venda,0.0090800,0.0092592,0.0087215,1.97,
+21/12/2026 16:45,PHAUSDT,estudo-venda,0.025500,0.025926,0.024648,1.67,
