@@ -2182,3 +2182,7 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 21/12/2026 05:30,TAOUSDT,estudo-venda,169.70,170.97,167.16,0.75,
 21/12/2026 05:30,ASTERUSDT,estudo-venda,0.38640,0.39179,0.37562,1.40,
 21/12/2026 05:30,AVAXUSDT,estudo-venda,5.8620,5.9600,5.6661,1.67,
+21/12/2026 06:30,ENAUSDT,estudo-venda,0.12340,0.12472,0.12075,1.07,
+21/12/2026 06:30,TAOUSDT,estudo-venda,168.40,170.77,163.66,1.41,
+21/12/2026 06:30,MSTRBUSDT,estudo-venda,59.50,60.57,57.36,1.80,
+21/12/2026 06:30,AAVEUSDT,estudo-venda,93.30,94.23,91.43,1.00,
