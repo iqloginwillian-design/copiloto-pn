@@ -2163,3 +2163,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 20/12/2026 23:45,FILUSDT,estudo-venda,0.44420,0.44765,0.43731,0.78,
 20/12/2026 23:45,MSTRBUSDT,estudo-venda,60.13,60.77,58.85,1.07,
 20/12/2026 23:45,QNTUSDT,estudo-venda,121.21,122.29,119.05,0.89,
+21/12/2026 00:45,LUNAUSDT,estudo,0.029550,0.028971,0.030708,1.96,
+21/12/2026 00:45,SOLUSDT,estudo-venda,59.06,59.35,58.48,0.49,
+21/12/2026 00:45,TRUMPUSDT,estudo-venda,0.74000,0.75075,0.71850,1.45,
