@@ -2360,3 +2360,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 22/12/2026 17:15,NVDABUSDT,estudo-venda,135.00,135.90,133.21,0.66,
 22/12/2026 17:15,SNDKBUSDT,estudo-venda,85.22,86.63,82.41,1.65,
 22/12/2026 17:15,MUBUSDT,estudo-venda,765.75,774.79,747.66,1.18,
+22/12/2026 18:00,TRXUSDT,estudo,0.28100,0.27872,0.28556,0.81,
+22/12/2026 18:00,ANTBUSDT,estudo-venda,137.72,139.87,133.42,1.56,
