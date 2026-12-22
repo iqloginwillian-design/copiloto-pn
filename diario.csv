@@ -2288,3 +2288,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 21/12/2026 23:30,CRCLBUSDT,estudo,46.96,46.34,48.19,1.31,
 21/12/2026 23:30,SNDKBUSDT,estudo-venda,91.15,91.70,90.05,0.61,
 21/12/2026 23:30,SKYUSDT,estudo-venda,0.043220,0.043564,0.042533,0.79,
+22/12/2026 00:30,SOXSBUSDT,estudo,34.50,34.04,35.43,1.35,
+22/12/2026 00:30,SOXLBUSDT,estudo-venda,42.58,43.25,41.23,1.58,
+22/12/2026 00:30,SNDKBUSDT,estudo-venda,90.82,91.51,89.44,0.76,
