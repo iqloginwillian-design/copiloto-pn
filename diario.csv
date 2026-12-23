@@ -2392,3 +2392,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 23/12/2026 08:15,UNIUSDT,estudo-venda,4.2250,4.2753,4.1245,1.19,
 23/12/2026 08:15,LTCUSDT,estudo-venda,41.87,42.18,41.25,0.75,
 23/12/2026 08:15,AVAXUSDT,estudo-venda,5.6740,5.7367,5.5485,1.11,
+23/12/2026 09:00,LTCUSDT,estudo-venda,41.85,42.16,41.23,0.75,
+23/12/2026 09:00,LINKUSDT,estudo-venda,7.6730,7.7117,7.5956,0.50,
+23/12/2026 09:00,AAVEUSDT,estudo-venda,90.86,91.27,90.04,0.45,
