@@ -2784,3 +2784,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 27/12/2026 04:30,ONDOUSDT,estudo-venda,0.15260,0.15365,0.15049,0.69,
 27/12/2026 04:30,2ZUSDT,estudo-venda,0.012790,0.012903,0.012564,0.88,
 27/12/2026 04:30,DIAUSDT,estudo-venda,0.14330,0.14535,0.13921,1.43,
+27/12/2026 05:15,NEARUSDT,estudo-venda,2.2270,2.2512,2.1785,1.09,
+27/12/2026 05:15,MEUSDT,estudo-venda,0.030240,0.030490,0.029739,0.83,
