@@ -2762,3 +2762,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 26/12/2026 21:45,SUIUSDT,estudo-venda,0.56740,0.57207,0.55806,0.82,
 26/12/2026 21:45,LINKUSDT,estudo-venda,7.8060,7.8448,7.7283,0.50,
 26/12/2026 21:45,ARBUSDT,estudo-venda,0.10510,0.10591,0.10349,0.77,
+26/12/2026 22:45,PUMPUSDT,estudo,0.0031270,0.0031019,0.0031772,0.80,
+26/12/2026 22:45,AVAXUSDT,estudo-venda,5.7370,5.7618,5.6875,0.43,
