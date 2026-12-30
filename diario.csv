@@ -3081,3 +3081,4 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 30/12/2026 00:30,XLMUSDT,estudo-venda,0.10900,0.10991,0.10718,0.83,
 30/12/2026 00:30,AVAXUSDT,estudo-venda,5.5090,5.5315,5.4639,0.41,
 30/12/2026 01:30,ZECUSDT,estudo,874.50,865.43,892.63,1.04,
+30/12/2026 03:30,BANKUSDT,estudo-venda,0.017700,0.018018,0.017064,1.80,
