@@ -3174,3 +3174,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 31/12/2026 12:15,XLMUSDT,estudo-venda,0.10820,0.11001,0.10458,1.67,
 31/12/2026 13:15,NVDABUSDT,estudo-venda,135.15,136.83,131.80,1.24,
 31/12/2026 16:00,GRAMUSDT,estudo-venda,0.67900,0.68969,0.65762,1.57,
+31/12/2026 16:45,HYPEUSDT,estudo,70.86,69.73,73.12,1.59,
+31/12/2026 16:45,XLMUSDT,estudo-venda,0.10670,0.10751,0.10509,0.76,
