@@ -324,7 +324,7 @@ def escolher_titulo(palavras):
                 nota = nota_gancho(t) + (1.0 if inteira else 0.0) - i * 0.03
                 if len(t) < 18:
                     nota -= 1.0               # curto demais quase nunca explica o assunto
-                if re.search(r"vamos imaginar|sei lá|e aí", t, re.I):
+                if re.search(r"vamos imaginar|sei lá|e aí|\\bah\\b|\\bok$", t, re.I):
                     nota -= 2.0
                 opcoes.append((nota, t))
     if opcoes:
@@ -361,6 +361,31 @@ def achar_rosto(img):
         return None
     f = max(faces, key=lambda r: r[2] * r[3])
     return (f[0] + f[2] / 2) / esc, (f[1] + f[3] / 2) / esc, f[3] / esc
+
+
+_leitor = None
+
+
+def topo_da_legenda(img):
+    """Se o quadro ja tem legenda gravada (texto no meio/embaixo), devolve onde ela comeca
+    (0 a 1, de cima pra baixo). Sem legenda, devolve None."""
+    global _leitor
+    import cv2
+    if _leitor is None:
+        _leitor = cv2.dnn_TextDetectionModel_DB(cv2.dnn.readNet(os.path.join(RECURSOS, "texto_ppocr.onnx")))
+        _leitor.setBinaryThreshold(0.3)
+        _leitor.setPolygonThreshold(0.5)
+        _leitor.setUnclipRatio(2.0)
+        _leitor.setMaxCandidates(200)
+        _leitor.setInputParams(1 / 255.0, (736, 736), (122.67891434, 116.66876762, 104.00698793))
+    caixas, _ = _leitor.detect(cv2.resize(img, (736, 736)))
+    topos = []
+    for c in caixas:
+        xs, ys = [p[0] / 736 for p in c], [p[1] / 736 for p in c]
+        largura, meio_x, meio_y = max(xs) - min(xs), (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+        if largura > 0.08 and 0.3 < meio_x < 0.7 and meio_y > 0.45:
+            topos.append(min(ys))
+    return min(topos) if topos else None
 
 
 def ler_quadro(cap, t):
@@ -483,7 +508,8 @@ def fazer_capa(n, cap, palavras, planos, titulo):
         if q["s"] - p["e"] > 0.12 and any(s <= meio <= e for s, e, _ in planos):
             tempos.append((q["s"] - p["e"], (p["e"] + q["s"]) / 2))
     tempos = [t for _, t in sorted(tempos, reverse=True)[:14]]
-    tempos += [s + (e - s) / 2 for s, e, _ in planos][:10]
+    ini, fim = min(s for s, _, _ in planos), max(e for _, e, _ in planos)
+    tempos += [ini + (fim - ini) * (k + 0.5) / 26 for k in range(26)]
     melhor = None
     for t in tempos:
         plano = next((pl for pl in planos if pl[0] <= t <= pl[1]), None) \
@@ -496,11 +522,21 @@ def fazer_capa(n, cap, palavras, planos, titulo):
         img = img[y:y + ch, x:x + cw]
         rosto = achar_rosto(img)
         nitidez = cv2.Laplacian(cv2.cvtColor(cv2.resize(img, (540, 720)), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
-        nota = (rosto[2] / ch * 10 if rosto else 0) + min(nitidez, 400) / 400
+        texto = topo_da_legenda(img)
+        nota = (rosto[2] / ch * 10 if rosto else 0) + min(nitidez, 400) / 400 - (20 if texto else 0)
         if melhor is None or nota > melhor[0]:
-            melhor = (nota, img)
+            melhor = (nota, img, texto, rosto)
     if melhor is None:
         return None
+    if melhor[2]:
+        # todo quadro tem legenda gravada: aproxima e corta a imagem acima dela
+        _, img, texto, rosto = melhor
+        h, w = img.shape[:2]
+        nh = int(h * (texto - 0.01))
+        nw = int(nh * 3 / 4)
+        if rosto and nh > rosto[1] + rosto[2] * 0.6:
+            x = int(max(0, min(w - nw, rosto[0] - nw / 2)))
+            melhor = (0, img[0:nh, x:x + nw])
     img = Image.fromarray(cv2.cvtColor(melhor[1], cv2.COLOR_BGR2RGB)).resize((1080, QUADRO_H), Image.LANCZOS)
     capa = Image.new("RGB", (1080, 1920), "#" + MARINHO)
     capa.paste(img, (0, FAIXA))
