@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 
 PASTA = "saida"
@@ -324,7 +325,7 @@ def escolher_titulo(palavras):
                 nota = nota_gancho(t) + (1.0 if inteira else 0.0) - i * 0.03
                 if len(t) < 18:
                     nota -= 1.0               # curto demais quase nunca explica o assunto
-                if re.search(r"vamos imaginar|sei lá|e aí|\\bah\\b|\\bok$", t, re.I):
+                if re.search(r"vamos imaginar|sei lá|e aí|\bah\b|\bok$", t, re.I):
                     nota -= 2.0
                 opcoes.append((nota, t))
     if opcoes:
@@ -568,19 +569,23 @@ def telegram(metodo, dados, arquivo=None, campo=None):
         log("Sem Telegram no cofre: os cortes ficam so no GitHub (Artifacts).")
         return False
     url = f"https://api.telegram.org/bot{token}/{metodo}"
-    try:
-        if arquivo:
-            with open(arquivo, "rb") as f:
-                r = requests.post(url, data={**dados, "chat_id": chat}, files={campo: f}, timeout=300)
-        else:
-            r = requests.post(url, data={**dados, "chat_id": chat}, timeout=60)
-        ok = r.json().get("ok")
-        if not ok:
-            log("Telegram recusou: " + r.text[:300])
-        return ok
-    except Exception as e:
-        log(f"Erro no Telegram: {e}")
-        return False
+    for tentativa in range(1, 5):
+        try:
+            if arquivo:
+                with open(arquivo, "rb") as f:
+                    r = requests.post(url, data={**dados, "chat_id": chat}, files={campo: f}, timeout=300)
+            else:
+                r = requests.post(url, data={**dados, "chat_id": chat}, timeout=60)
+            ok = r.json().get("ok")
+            if not ok:
+                log("Telegram recusou: " + r.text[:300])
+            else:
+                log(f"Telegram: {metodo} enviado.")
+            return ok
+        except Exception as e:
+            log(f"Telegram: {metodo} falhou na tentativa {tentativa} ({type(e).__name__}).")
+            time.sleep(5 * tentativa)
+    return False
 
 
 # ---------------------------------------------------------------- principal
