@@ -5,18 +5,19 @@ Robo de Cortes do Willian
 1. Baixa o video longo da campanha (link do YouTube, do Google Drive ou arquivo no repositorio).
 2. Transcreve com o Whisper (palavra por palavra, em portugues).
 3. Escolhe os melhores trechos (ou usa os trechos que voce mandar).
-4. Monta cada corte: vertical 1080x1920, sem as pausas, com legenda grande
-   e, se quiser, com o gancho no comeco (a frase mais forte do trecho repetida no inicio).
-   Faz tambem uma capa vertical pra cada corte, com o gancho escrito grande.
+4. Monta cada corte no visual do Cortes Negocio: faixa azul-marinho em cima com o titulo,
+   o rosto de quem fala centralizado embaixo, legenda branca e o finalzinho sem legenda.
+   Faz tambem uma capa pra cada corte, sem legenda e com o rosto livre.
 5. Manda os cortes e a transcricao no seu Telegram. Postar fica com voce.
 
 Configuracao (vem do GitHub, na tela do "Run workflow"):
   LINK        link do video ou caminho do arquivo no repositorio
   QUANTIDADE  quantos cortes (padrao 5)
-  DUR_MIN     duracao minima de cada corte, em segundos (padrao 20)
-  DUR_MAX     duracao maxima, em segundos (padrao 50)
+  DUR_MIN     duracao minima de cada corte, em segundos (padrao 15)
+  DUR_MAX     duracao maxima, em segundos (padrao 60)
   TRECHOS     opcional: trechos escolhidos na mao, ex: "1:23-2:05, 10:00-10:40"
-  GANCHO      "sim" ou "nao" (padrao sim)
+  GANCHO      "sim" ou "nao" (padrao nao: a campanha do Farias nao permite)
+  ARROBA      arroba pequeno no video (padrao @fariassouza.br)
   MODELO      modelo do Whisper: base, small ou medium (padrao small)
   TELEGRAM_TOKEN / TELEGRAM_CHAT_ID  (do cofre do GitHub)
 """
@@ -29,6 +30,13 @@ import unicodedata
 
 PASTA = "saida"
 VIDEO = os.path.join(PASTA, "video_original.mp4")
+RECURSOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "robo_cortes")
+
+# visual do Cortes Negocio
+FAIXA = 480                 # altura da faixa azul-marinho do titulo
+QUADRO_H = 1920 - FAIXA     # altura do video embaixo da faixa
+MARINHO, DOURADO = "07122B", "F2C34F"
+FINAL_LIMPO = 0.7           # segundos sem legenda no fim, pra escolher a capa no TikTok
 
 PALAVRAS_GANCHO = [
     "nunca", "ninguém", "ninguem", "segredo", "verdade", "dinheiro", "milhão", "milhao",
@@ -154,7 +162,10 @@ def nota_trecho(frases):
     cobertura = fala / dur                        # pouco silencio
     gancho = nota_gancho(frases[0]["texto"]) * 1.5 + max(nota_gancho(f["texto"]) for f in frases)
     nota = densidade * 0.8 + cobertura * 2 + gancho
-    primeira = sem_acento(frases[0]["palavras"][0]["w"].lower()).strip(",.!?")
+    nota += min(dur, 30) / 30 * 2                 # ideal da campanha: 30 segundos ou mais
+    if frases[0]["texto"][:1].islower():
+        nota -= 1.5                               # frase comecou antes do corte
+    primeira = frases[0]["palavras"][0]["w"].lower().strip(",.!?")
     if primeira in CONECTORES_INICIO:
         nota -= 1.5                               # comeca no meio do raciocinio
     if not re.search(r"[.!?]$", frases[-1]["texto"]):
@@ -232,134 +243,285 @@ def cor_ass(t):
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def escrever_legenda(caminho, palavras, pedacos):
+def escrever_legenda(caminho, palavras, pedacos, titulo, arroba, total):
     """pedacos = lista de (inicio_original, fim_original) na ordem em que aparecem no corte."""
+    limpa = lambda t: re.sub(r"[{}\\\\]", "", t)
     eventos = []
     ofs = 0.0
     for s, e in pedacos:
         dentro = [p for p in palavras if s <= (p["s"] + p["e"]) / 2 <= e]
-        # grupos de ate 3 palavras, quebrando na pontuacao
+        # poucas palavras por vez, quebrando na pontuacao
         grupos, atual = [], []
         for p in dentro:
+            if atual and len(" ".join(x["w"] for x in atual + [p])) > 20:
+                grupos.append(atual)
+                atual = []
             atual.append(p)
-            if len(atual) == 3 or re.search(r"[.!?,]$", p["w"]):
+            if re.search(r"[.!?,:;]$", p["w"]):
                 grupos.append(atual)
                 atual = []
         if atual:
             grupos.append(atual)
-        for g in grupos:
-            textos = [re.sub(r"[{}\\]", "", p["w"]).upper() for p in g]
-            for k, p in enumerate(g):
-                ini = ofs + max(0.0, p["s"] - s)
-                fim = ofs + (min(g[k + 1]["s"], e) - s if k + 1 < len(g) else min(p["e"] + 0.25, e) - s)
-                if fim <= ini:
-                    continue
-                linha = " ".join(("{\\c&H00E5FF&}" + w + "{\\c&HFFFFFF&}") if i == k else w
-                                 for i, w in enumerate(textos))
-                eventos.append((ini, fim, linha))
+        for i, g in enumerate(grupos):
+            ini = ofs + max(0.0, g[0]["s"] - s)
+            limite = grupos[i + 1][0]["s"] if i + 1 < len(grupos) else e
+            fim = ofs + min(g[-1]["e"] + 0.3, limite, e) - s
+            if fim > ini:
+                eventos.append((ini, fim, limpa(" ".join(p["w"] for p in g))))
         ofs += e - s
-    cab = """[Script Info]
+    linhas = titulo_em_linhas(titulo)
+    maior = max(len(x) for x in linhas)
+    tam = min(122, int(2500 / max(1, maior)))
+    if len(linhas) > 2:
+        tam = min(tam, 92)
+    y_titulo = 195 if len(linhas) == 2 else 255 if len(linhas) == 1 else 160
+    linhas[-1] = "{\\c&H4FC3F2&}" + linhas[-1]
+    cab = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
 WrapStyle: 0
+ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Corte,DejaVu Sans,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1
+Style: Fala,Poppins,108,&H00FFFFFF,&H00FFFFFF,&H402B1207,&H502B1207,-1,0,0,0,100,100,0,0,1,4,5,8,80,80,1200,1
+Style: Titulo,Poppins,{tam},&H00FFFFFF,&H00FFFFFF,&H002B1207,&H002B1207,-1,0,0,0,100,100,0,0,1,0,0,8,30,30,{y_titulo},1
+Style: Arroba,Poppins,36,&H50FFFFFF,&H00FFFFFF,&H602B1207,&H602B1207,0,0,0,0,100,100,0,0,1,1,2,2,60,60,390,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     with open(caminho, "w", encoding="utf-8") as f:
         f.write(cab)
+        f.write(f"Dialogue: 1,{cor_ass(0)},{cor_ass(total)},Titulo,,0,0,0,,{(chr(92) + 'N').join(linhas)}\n")
+        if arroba:
+            f.write(f"Dialogue: 0,{cor_ass(0)},{cor_ass(total)},Arroba,,0,0,0,,{limpa(arroba)}\n")
         for ini, fim, txt in eventos:
-            f.write(f"Dialogue: 0,{cor_ass(ini)},{cor_ass(fim)},Corte,,0,0,0,,{txt}\n")
+            f.write(f"Dialogue: 0,{cor_ass(ini)},{cor_ass(fim)},Fala,,0,0,0,,{txt}\n")
+
+
+# ---------------------------------------------------------------- titulo
+def escolher_titulo(palavras):
+    """Uma frase COMPLETA e curta do proprio trecho (nada inventado). Prefere pergunta e frase forte."""
+    frases, atual = [], []
+    for p in palavras:
+        atual.append(p["w"])
+        if re.search(r"[.!?]$", p["w"]):
+            frases.append(" ".join(atual))
+            atual = []
+    if atual:
+        frases.append(" ".join(atual))
+    opcoes = []
+    for i, f in enumerate(frases):
+        for pedaco, inteira in [(f, True)] + [(x, False) for x in re.split(r"[,;:]\s+", f)]:
+            t = re.sub(r",?\s+(né|tá|ok|sabe)\?$", "", pedaco.strip(" ,;:."), flags=re.I)
+            ws = t.split()
+            while ws and ws[0].lower().strip(",.") in CONECTORES_INICIO | {"assim", "ah", "olha", "cara", "tá", "por", "exemplo", "como,"}:
+                ws = ws[1:]
+            t = " ".join(ws)
+            if len(ws) >= 3 and 12 <= len(t) <= 44:
+                nota = nota_gancho(t) + (1.0 if inteira else 0.0) - i * 0.03
+                if len(t) < 18:
+                    nota -= 1.0               # curto demais quase nunca explica o assunto
+                if re.search(r"vamos imaginar|sei lá|e aí", t, re.I):
+                    nota -= 2.0
+                opcoes.append((nota, t))
+    if opcoes:
+        return max(opcoes)[1]
+    ws = " ".join(p["w"] for p in palavras[:6]).strip(" ,;:.")
+    return ws + "..."
+
+
+def titulo_em_linhas(titulo):
+    """Ate 2 linhas equilibradas, em maiuscula (3 se for comprido)."""
+    ws = re.sub(r"[{}\\\\]", "", titulo).upper().split()
+    if len(" ".join(ws)) <= 16 or len(ws) == 1:
+        return [" ".join(ws)]
+    opcoes = [(" ".join(ws[:i]), " ".join(ws[i:])) for i in range(1, len(ws))]
+    return list(min(opcoes, key=lambda x: max(len(x[0]), len(x[1]))))
+
+
+# ---------------------------------------------------------------- rosto
+_detector = None
+
+
+def achar_rosto(img):
+    """Centro (x, y) e altura do maior rosto do quadro, ou None."""
+    global _detector
+    import cv2
+    h, w = img.shape[:2]
+    esc = 640 / max(h, w)
+    peq = cv2.resize(img, (int(w * esc), int(h * esc)))
+    if _detector is None:
+        _detector = cv2.FaceDetectorYN.create(os.path.join(RECURSOS, "rosto_yunet.onnx"), "", (320, 320), 0.6)
+    _detector.setInputSize((peq.shape[1], peq.shape[0]))
+    _, faces = _detector.detect(peq)
+    if faces is None or not len(faces):
+        return None
+    f = max(faces, key=lambda r: r[2] * r[3])
+    return (f[0] + f[2] / 2) / esc, (f[1] + f[3] / 2) / esc, f[3] / esc
+
+
+def ler_quadro(cap, t):
+    import cv2
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0, t) * 1000)
+    ok, img = cap.read()
+    return img if ok else None
+
+
+def trocas_de_camera(a, b):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-ss", f"{a:.3f}", "-to", f"{b:.3f}", "-i", VIDEO, "-an",
+                        "-vf", "scale=320:-2,select='gt(scene,0.2)',showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    return [a + float(x) for x in re.findall(r"pts_time:([0-9.]+)", r.stderr)]
+
+
+def janela(cap, s, e, W, H):
+    """Recorte 3:4 (o formato do quadro embaixo da faixa) com o rosto livre da legenda."""
+    rostos = []
+    for k in range(5):
+        img = ler_quadro(cap, s + (e - s) * (k + 0.5) / 5)
+        r = achar_rosto(img) if img is not None else None
+        if r:
+            rostos.append(r)
+    if W * 4 >= H * 3:
+        ch, cw = H, int(H * 3 / 4)
+    else:
+        cw, ch = W, int(W * 4 / 3)
+    if rostos:
+        rostos.sort(key=lambda r: r[2])
+        alt = rostos[len(rostos) // 2][2]
+        cx = sorted(r[0] for r in rostos)[len(rostos) // 2]
+        cy = sorted(r[1] for r in rostos)[len(rostos) // 2]
+        # rosto pequeno (plano aberto): aproxima, mas no maximo 2x
+        zoom = min(2.0, max(1.0, 0.2 * ch / alt))
+        cw, ch = int(cw / zoom), int(ch / zoom)
+        x, y = cx - cw / 2, cy - ch * 0.27
+    else:
+        x, y = (W - cw) / 2, (H - ch) * 0.2
+    x = int(max(0, min(W - cw, x))) // 2 * 2
+    y = int(max(0, min(H - ch, y))) // 2 * 2
+    return cw // 2 * 2, ch // 2 * 2, x, y
 
 
 def montar_corte(n, a, b, frases, usar_gancho):
+    import cv2
     palavras = palavras_entre(frases, a, b)
     pedacos = tirar_pausas(palavras, a, b)
     gancho = achar_gancho(frases, a, b) if usar_gancho else None
     if gancho:
         pedacos = tirar_pausas(palavras_entre(frases, gancho["s"], gancho["e"]),
                                gancho["s"] - 0.05, gancho["e"] + 0.1) + pedacos
+
+    # cada troca de camera ganha o proprio enquadramento
+    cortes_cam = trocas_de_camera(min(s for s, _ in pedacos), max(e for _, e in pedacos))
+    cap = cv2.VideoCapture(VIDEO)
+    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    planos, cache = [], {}
+    for s, e in pedacos:
+        pontos = [s] + [t for t in cortes_cam if s + 0.1 < t < e - 0.1] + [e]
+        for p0, p1 in zip(pontos, pontos[1:]):
+            tomada = sum(1 for t in cortes_cam if t <= p0 + 0.05)
+            if tomada not in cache:
+                fim_t = next((t for t in cortes_cam if t > p0 + 0.05), max(e for _, e in pedacos))
+                cache[tomada] = janela(cap, p0, max(p1, fim_t), W, H)
+            planos.append((p0, p1, cache[tomada]))
+
+    titulo = escolher_titulo(palavras)
+    dur_final = sum(e - s for s, e in pedacos) + FINAL_LIMPO
     leg = os.path.join(PASTA, f"corte_{n}.ass")
-    escrever_legenda(leg, palavras, pedacos)
+    escrever_legenda(leg, palavras, pedacos, titulo, os.environ.get("ARROBA", "@fariassouza.br").strip(), dur_final)
 
     # recorta so o necessario do video (rapido) e monta tudo num filtro so
     ini_arq = max(0.0, min(s for s, _ in pedacos) - 1)
     fim_arq = max(e for _, e in pedacos) + 1
-    k = len(pedacos)
+    k, m = len(planos), len(pedacos)
     filtros = [f"[0:v]split={k}" + "".join(f"[vi{i}]" for i in range(k)),
-               f"[0:a]asplit={k}" + "".join(f"[ai{i}]" for i in range(k))]
+               f"[0:a:0]asplit={m}" + "".join(f"[ai{i}]" for i in range(m))]
+    for i, (s, e, (cw, ch, x, y)) in enumerate(planos):
+        filtros.append(f"[vi{i}]trim=start={s - ini_arq:.3f}:end={e - ini_arq:.3f},setpts=PTS-STARTPTS,"
+                       f"crop={cw}:{ch}:{x}:{y},scale=1080:{QUADRO_H}:flags=lanczos,setsar=1[v{i}]")
     for i, (s, e) in enumerate(pedacos):
-        s0, e0 = s - ini_arq, e - ini_arq
-        filtros.append(f"[vi{i}]trim=start={s0:.3f}:end={e0:.3f},setpts=PTS-STARTPTS[v{i}]")
-        filtros.append(f"[ai{i}]atrim=start={s0:.3f}:end={e0:.3f},asetpts=PTS-STARTPTS[a{i}]")
-    filtros.append("".join(f"[v{i}][a{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=1[vc][ac]")
-    # vertical: fundo desfocado (feito pequeno, mais rapido) + video inteiro no meio
-    filtros.append("[vc]fps=30,split[f1][f2]")
-    filtros.append("[f1]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-                   "boxblur=8:2,eq=brightness=-0.12,scale=1080:1920[fundo]")
-    filtros.append("[f2]scale=1080:-2[frente]")
+        filtros.append(f"[ai{i}]atrim=start={s - ini_arq:.3f}:end={e - ini_arq:.3f},asetpts=PTS-STARTPTS[a{i}]")
+    filtros.append("".join(f"[v{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0[vc]")
+    filtros.append("".join(f"[a{i}]" for i in range(m)) + f"concat=n={m}:v=0:a=1,loudnorm=I=-14:TP=-1.5,"
+                   f"aresample=48000,apad=pad_dur={FINAL_LIMPO}[ac]")
     leg_ff = leg.replace("\\", "/").replace(":", "\\:")
-    filtros.append(f"[fundo][frente]overlay=(W-w)/2:(H-h)/2-180,ass='{leg_ff}'[vf]")
+    fontes = RECURSOS.replace("\\", "/").replace(":", "\\:")
+    filtros.append(f"[vc]fps=30,tpad=stop_mode=clone:stop_duration={FINAL_LIMPO},"
+                   f"pad=1080:1920:0:{FAIXA}:color=0x{MARINHO},"
+                   f"drawbox=x=0:y={FAIXA - 6}:w=1080:h=6:color=0x{DOURADO}:t=fill,"
+                   f"ass='{leg_ff}':fontsdir='{fontes}'[vf]")
     saida = os.path.join(PASTA, f"corte_{n}.mp4")
     rodar(["ffmpeg", "-y", "-ss", f"{ini_arq:.3f}", "-to", f"{fim_arq:.3f}", "-i", VIDEO,
            "-filter_complex", ";".join(filtros), "-map", "[vf]", "-map", "[ac]",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", saida])
-    dur_final = sum(e - s for s, e in pedacos)
-    texto_inicio = (gancho["texto"] if gancho else
-                    " ".join(p["w"] for p in palavras[:14]))
-    tempo_capa = (gancho["s"] + gancho["e"]) / 2 if gancho else pedacos[0][0] + 0.5
-    return saida, dur_final, texto_inicio, bool(gancho), tempo_capa
-
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "6M", "-bufsize", "9M",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-map_metadata", "-1",
+           "-movflags", "+faststart", saida])
+    texto_inicio = " ".join(p["w"] for p in palavras[:14])
+    capa = fazer_capa(n, cap, palavras, planos, titulo)
+    cap.release()
+    return saida, dur_final, texto_inicio, bool(gancho), titulo, capa
 
 
 # ---------------------------------------------------------------- capa
-def fazer_capa(n, tempo, titulo):
-    """Capa vertical 1080x1920: quadro do video + titulo grande em cima."""
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance
-    quadro = os.path.join(PASTA, f"quadro_{n}.jpg")
-    rodar(["ffmpeg", "-y", "-ss", f"{tempo:.2f}", "-i", VIDEO, "-frames:v", "1", "-q:v", "2", quadro])
-    img = Image.open(quadro).convert("RGB")
-    W, H = 1080, 1920
-    esc = max(W / img.width, H / img.height)
-    fundo = img.resize((int(img.width * esc / 4) + 1, int(img.height * esc / 4) + 1))
-    fundo = fundo.filter(ImageFilter.GaussianBlur(6)).resize((int(img.width * esc), int(img.height * esc)))
-    fundo = ImageEnhance.Brightness(fundo).enhance(0.6)
-    fundo = fundo.crop(((fundo.width - W) // 2, (fundo.height - H) // 2,
-                        (fundo.width - W) // 2 + W, (fundo.height - H) // 2 + H))
-    frente = img.resize((W, int(img.height * W / img.width)))
-    fundo.paste(frente, (0, (H - frente.height) // 2 + 120))
-    d = ImageDraw.Draw(fundo)
-    fonte_arq = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    texto = re.sub(r"\s+", " ", titulo.upper()).strip()
-    palavras = texto.split()[:12]
-    for tam in (110, 96, 84, 72):
-        fonte = ImageFont.truetype(fonte_arq, tam)
-        linhas, atual = [], ""
-        for p in palavras:
-            teste = (atual + " " + p).strip()
-            if d.textlength(teste, font=fonte) <= W - 120:
-                atual = teste
-            else:
-                linhas.append(atual)
-                atual = p
-        linhas.append(atual)
-        if len(linhas) <= 4:
+def fazer_capa(n, cap, palavras, planos, titulo):
+    """Capa no mesmo visual do video, SEM legenda. Usa um quadro nitido, numa pausa da fala
+    (a boca costuma estar fechada) e com o rosto aparecendo bem."""
+    import cv2
+    from PIL import Image, ImageDraw, ImageFont
+    # a tomada mais longa do corte costuma ser a de quem esta falando (nao o entrevistador)
+    soma = {}
+    for s, e, jan in planos:
+        soma[jan] = soma.get(jan, 0) + e - s
+    principal = max(soma, key=soma.get)
+    planos = [pl for pl in planos if pl[2] == principal]
+    tempos = []
+    for p, q in zip(palavras, palavras[1:]):
+        meio = (p["e"] + q["s"]) / 2
+        if q["s"] - p["e"] > 0.12 and any(s <= meio <= e for s, e, _ in planos):
+            tempos.append((q["s"] - p["e"], (p["e"] + q["s"]) / 2))
+    tempos = [t for _, t in sorted(tempos, reverse=True)[:14]]
+    tempos += [s + (e - s) / 2 for s, e, _ in planos][:10]
+    melhor = None
+    for t in tempos:
+        plano = next((pl for pl in planos if pl[0] <= t <= pl[1]), None) \
+            or min(planos, key=lambda pl: min(abs(pl[0] - t), abs(pl[1] - t)))
+        t = min(max(t, plano[0] + 0.05), plano[1] - 0.05)
+        img = ler_quadro(cap, t)
+        if img is None:
+            continue
+        cw, ch, x, y = plano[2]
+        img = img[y:y + ch, x:x + cw]
+        rosto = achar_rosto(img)
+        nitidez = cv2.Laplacian(cv2.cvtColor(cv2.resize(img, (540, 720)), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
+        nota = (rosto[2] / ch * 10 if rosto else 0) + min(nitidez, 400) / 400
+        if melhor is None or nota > melhor[0]:
+            melhor = (nota, img)
+    if melhor is None:
+        return None
+    img = Image.fromarray(cv2.cvtColor(melhor[1], cv2.COLOR_BGR2RGB)).resize((1080, QUADRO_H), Image.LANCZOS)
+    capa = Image.new("RGB", (1080, 1920), "#" + MARINHO)
+    capa.paste(img, (0, FAIXA))
+    d = ImageDraw.Draw(capa)
+    d.rectangle([0, FAIXA - 6, 1080, FAIXA], fill="#" + DOURADO)
+    linhas = titulo_em_linhas(titulo)
+    tam = 88
+    while tam > 40:
+        fonte = ImageFont.truetype(os.path.join(RECURSOS, "Poppins-Bold.ttf"), tam)
+        if max(d.textlength(x, font=fonte) for x in linhas) <= 960:
             break
-    y = 230
+        tam -= 4
+    y = 325 - len(linhas) * tam * 1.35 / 2
     for i, linha in enumerate(linhas):
-        cor = (255, 229, 0) if i == 0 else (255, 255, 255)
-        x = (W - d.textlength(linha, font=fonte)) / 2
-        d.text((x, y), linha, font=fonte, fill=cor, stroke_width=9, stroke_fill=(0, 0, 0))
-        y += int(tam * 1.15)
+        d.text(((1080 - d.textlength(linha, font=fonte)) / 2, y), linha, font=fonte,
+               fill="#" + DOURADO if i == len(linhas) - 1 else "white")
+        y += tam * 1.35
     saida = os.path.join(PASTA, f"capa_{n}.jpg")
-    fundo.save(saida, quality=90)
+    capa.save(saida, quality=92)
     return saida
+
 
 # ---------------------------------------------------------------- 5. Telegram
 def telegram(metodo, dados, arquivo=None, campo=None):
@@ -391,10 +553,10 @@ def main():
     if not link:
         sys.exit("Faltou o LINK do video.")
     qtd = int(os.environ.get("QUANTIDADE") or 5)
-    dmin = float(os.environ.get("DUR_MIN") or 20)
-    dmax = float(os.environ.get("DUR_MAX") or 50)
+    dmin = float(os.environ.get("DUR_MIN") or 15)
+    dmax = float(os.environ.get("DUR_MAX") or 60)
     manuais = os.environ.get("TRECHOS", "").strip()
-    usar_gancho = os.environ.get("GANCHO", "sim").strip().lower() not in ("nao", "não", "n", "no")
+    usar_gancho = os.environ.get("GANCHO", "nao").strip().lower() in ("sim", "s", "yes")
     modelo = os.environ.get("MODELO", "small").strip() or "small"
 
     baixar(link)
@@ -410,15 +572,12 @@ def main():
     resumo = []
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
-        arq, dur, inicio, tem_gancho, tempo_capa = montar_corte(n, a, b, frases, usar_gancho)
-        try:
-            capa = fazer_capa(n, tempo_capa, inicio)
-            telegram("sendPhoto", {"caption": f"Capa do corte {n}"}, capa, "photo")
-        except Exception as e:
-            log(f"Nao consegui fazer a capa {n}: {e}")
+        arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(n, a, b, frases, usar_gancho)
+        if capa:
+            telegram("sendPhoto", {"caption": f"Capa do corte {n} (sem legenda)"}, capa, "photo")
         mb = os.path.getsize(arq) / 1e6
         legenda = (f"Corte {n} · trecho {mmss(a)}-{mmss(b)} do original · {dur:.0f}s"
-                   f"{' · com gancho' if tem_gancho else ''}\nComeça com: \"{inicio[:200]}\"")
+                   f"{' · com gancho' if tem_gancho else ''}\nTítulo: {titulo}\nComeça com: \"{inicio[:200]}\"")
         resumo.append(legenda)
         if mb < 49:
             telegram("sendVideo", {"caption": legenda, "supports_streaming": "true",

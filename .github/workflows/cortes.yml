@@ -11,17 +11,21 @@ on:
         default: "5"
       dur_min:
         description: "Duracao minima de cada corte (segundos)"
-        default: "20"
+        default: "15"
       dur_max:
         description: "Duracao maxima de cada corte (segundos)"
-        default: "50"
+        default: "60"
       trechos:
         description: "Opcional: trechos na mao, ex: 1:23-2:05, 10:00-10:40"
         required: false
         default: ""
       gancho:
-        description: "Gancho no comeco (sim ou nao)"
-        default: "sim"
+        description: "Gancho no comeco (sim ou nao). Farias: nao"
+        default: "nao"
+      arroba:
+        description: "Arroba pequeno no video"
+        required: false
+        default: "@fariassouza.br"
       modelo:
         description: "Whisper: base (rapido), small (bom) ou medium (melhor, lento)"
         default: "small"
@@ -38,8 +42,8 @@ jobs:
       - name: Instalar ferramentas
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install -q faster-whisper yt-dlp gdown requests pillow
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q faster-whisper yt-dlp gdown requests pillow "opencv-python-headless==4.10.0.84"
       - name: Guardar o modelo do Whisper (fica mais rapido da 2a vez)
         uses: actions/cache@v4
         with:
@@ -53,6 +57,7 @@ jobs:
           DUR_MAX: ${{ github.event.inputs.dur_max }}
           TRECHOS: ${{ github.event.inputs.trechos }}
           GANCHO: ${{ github.event.inputs.gancho }}
+          ARROBA: ${{ github.event.inputs.arroba }}
           MODELO: ${{ github.event.inputs.modelo }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
