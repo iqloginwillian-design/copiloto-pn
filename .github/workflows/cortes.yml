@@ -8,7 +8,7 @@ on:
         required: true
       quantidade:
         description: "Quantos cortes"
-        default: "3"
+        default: "5"
       dur_min:
         description: "Duracao minima de cada corte (segundos)"
         default: "20"

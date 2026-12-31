@@ -12,7 +12,7 @@ Robo de Cortes do Willian
 
 Configuracao (vem do GitHub, na tela do "Run workflow"):
   LINK        link do video ou caminho do arquivo no repositorio
-  QUANTIDADE  quantos cortes (padrao 3)
+  QUANTIDADE  quantos cortes (padrao 5)
   DUR_MIN     duracao minima de cada corte, em segundos (padrao 20)
   DUR_MAX     duracao maxima, em segundos (padrao 50)
   TRECHOS     opcional: trechos escolhidos na mao, ex: "1:23-2:05, 10:00-10:40"
@@ -85,7 +85,7 @@ def baixar(link):
         return
     if "drive.google.com" in link:
         log("Baixando do Google Drive...")
-        rodar(["gdown", "--fuzzy", link, "-O", VIDEO])
+        rodar(["gdown", link, "-O", VIDEO])
         return
     log("Baixando o video...")
     try:
@@ -390,7 +390,7 @@ def main():
     link = os.environ.get("LINK", "").strip()
     if not link:
         sys.exit("Faltou o LINK do video.")
-    qtd = int(os.environ.get("QUANTIDADE") or 3)
+    qtd = int(os.environ.get("QUANTIDADE") or 5)
     dmin = float(os.environ.get("DUR_MIN") or 20)
     dmax = float(os.environ.get("DUR_MAX") or 50)
     manuais = os.environ.get("TRECHOS", "").strip()
