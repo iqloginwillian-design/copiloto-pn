@@ -127,6 +127,24 @@ def duracao(arquivo):
                         "-of", "csv=p=0", arquivo]).strip())
 
 
+def aliviar(ate=None):
+    """Gravacao de celular em 4K ou HDR deixa tudo lento e com a cor lavada: converte pra Full HD comum."""
+    d = json.loads(rodar(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height,color_transfer,avg_frame_rate", "-of", "json", VIDEO]))["streams"][0]
+    hdr = d.get("color_transfer") in ("arib-std-b67", "smpte2084")
+    log(f"Imagem: {d['width']}x{d['height']}, {d.get('avg_frame_rate')} quadros, HDR: {'sim' if hdr else 'nao'}")
+    if min(d["width"], d["height"]) <= 1080 and not hdr:
+        return
+    log("Deixando o video mais leve antes de cortar...")
+    cor = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv," if hdr else "")
+    leve = VIDEO.replace(".mp4", "_leve.mp4")
+    rodar(["ffmpeg", "-y", *(["-t", f"{ate:.1f}"] if ate else []), "-i", VIDEO, "-map", "0:v:0", "-map", "0:a:0",
+           "-vf", f"fps=30,scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)',{cor}format=yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "30", "-c:a", "aac", "-b:a", "192k", leve])
+    os.replace(leve, VIDEO)
+
+
 # ---------------------------------------------------------------- 2. transcrever
 def transcrever(modelo_nome, trechos=None):
     from faster_whisper import WhisperModel
@@ -754,6 +772,9 @@ def main():
         main_horizontal(manuais)
         log("Pronto!")
         return
+    if modo != "transcrever":
+        fins = [b for _, b in trechos_manuais(manuais.replace("+", ","))]
+        aliviar(max(fins) + 5 if fins else None)
     titulos = [t.strip() for t in os.environ.get("TITULOS", "").split("|")]
     frases = transcrever(modelo, trechos_manuais(manuais.replace("+", ",")) if manuais else None)
     frases = corrigir(frases, os.environ.get("CORRECOES", ""))
