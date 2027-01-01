@@ -133,7 +133,13 @@ def transcrever(modelo_nome, trechos=None):
     log(f"Transcrevendo com o Whisper '{modelo_nome}' (pode levar uns minutos)...")
     modelo = WhisperModel(modelo_nome, device="cpu", compute_type="int8")
     if trechos:   # so transcreve o que vai ser cortado
-        pontos = [x for a, b in sorted(trechos) for x in (max(0, a - 2), b + 2)]
+        juntos = []   # trechos vizinhos viram um so, pra nenhuma palavra sair repetida
+        for a, b in sorted(trechos):
+            if juntos and a - 2 <= juntos[-1][1]:
+                juntos[-1][1] = max(juntos[-1][1], b + 2)
+            else:
+                juntos.append([max(0, a - 2), b + 2])
+        pontos = [x for j in juntos for x in j]
         opcoes = {"clip_timestamps": pontos, "condition_on_previous_text": False}
     else:
         opcoes = {"vad_filter": True}
@@ -734,6 +740,8 @@ def main():
         log("=== TRANSCRICAO ===")
         for fr in frases:
             log(f"[{mmss(fr['s'])}-{mmss(fr['e'])}] {fr['texto']}")
+            if manuais:   # tempo de cada palavra, pra acertar o ponto do corte
+                log("   " + " ".join(f"{p['w']}({p['s']:.1f})" for p in fr["palavras"]))
         log("=== FIM ===")
         telegram("sendMessage", {"text": "📝 Transcrição pronta. Nada foi cortado ainda: "
                                  "falta escolher os trechos no chat."})
