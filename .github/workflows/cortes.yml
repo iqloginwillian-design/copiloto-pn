@@ -94,14 +94,12 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python cortes.py
-      - name: Guardar os cortes (Artifacts)
+      - name: Guardar so a transcricao (os videos vao apenas pro Telegram)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cortes
           path: |
-            saida/corte_*.mp4
-            saida/capa_*.jpg
             saida/transcricao.txt
             saida/resumo.txt
           retention-days: 7

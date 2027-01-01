@@ -661,7 +661,7 @@ def telegram(metodo, dados, arquivo=None, campo=None):
     token = os.environ.get("TELEGRAM_TOKEN", "").strip()
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
-        log("Sem Telegram no cofre: os cortes ficam so no GitHub (Artifacts).")
+        log("Sem Telegram no cofre: os cortes nao foram entregues. Confira os segredos.")
         return False
     url = f"https://api.telegram.org/bot{token}/{metodo}"
     for tentativa in range(1, 5):
@@ -720,9 +720,9 @@ def montar_horizontal(n, pedacos):
 
 def montar_leve(arq, dur):
     """Versao 720p que cabe nos 50 MB do Telegram."""
-    saida = arq.replace("corte_longo", "corte_leve")
+    saida = arq.replace("corte_longo", "corte_leve") if "corte_longo" in arq else arq.replace(".mp4", "_leve.mp4")
     kbps = max(150, int(43 * 8000 / dur) - 96)
-    rodar(["ffmpeg", "-y", "-i", arq, "-vf", "scale=1280:720,fps=30", "-c:v", "libx264", "-preset", "veryfast",
+    rodar(["ffmpeg", "-y", "-i", arq, "-vf", "scale=trunc(iw/3)*2:trunc(ih/3)*2,fps=30", "-c:v", "libx264", "-preset", "veryfast",
            "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.2)}k", "-bufsize", f"{kbps * 2}k",
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", saida])
     return saida
@@ -747,8 +747,7 @@ def main_horizontal(manuais):
                                    "width": "1920", "height": "1080"}, arq, "video")
         else:
             leve = montar_leve(arq, dur)
-            telegram("sendVideo", {"caption": texto + "\nVersão leve (720p). A de qualidade cheia fica no "
-                                   "GitHub, em Actions > Artifacts.", "supports_streaming": "true",
+            telegram("sendVideo", {"caption": texto + "\nVersão leve (720p), pra caber no Telegram.", "supports_streaming": "true",
                                    "width": "1280", "height": "720"}, leve, "video")
 
 
@@ -819,8 +818,8 @@ def main():
             telegram("sendVideo", {"caption": legenda, "supports_streaming": "true",
                                    "width": "1080", "height": "1920"}, arq, "video")
         else:
-            telegram("sendMessage", {"text": legenda + f"\n(Arquivo de {mb:.0f} MB: grande demais pro "
-                                     "Telegram. Baixe no GitHub, em Actions > Artifacts.)"})
+            telegram("sendVideo", {"caption": legenda, "supports_streaming": "true",
+                                   "width": "720", "height": "1280"}, montar_leve(arq, dur), "video")
     telegram("sendDocument", {"caption": "Transcrição completa, com os tempos. Se quiser outros "
                               "trechos, me manda que eu escolho."},
              os.path.join(PASTA, "transcricao.txt"), "document")
