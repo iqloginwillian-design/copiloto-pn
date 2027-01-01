@@ -38,6 +38,14 @@ on:
         description: "Modo transcrever: falas de cortes curtos pra achar, separadas por |"
         required: false
         default: ""
+      titulos:
+        description: "Opcional: titulo de cada corte, separados por |"
+        required: false
+        default: ""
+      correcoes:
+        description: "Opcional: errado=certo na legenda, separados por |"
+        required: false
+        default: ""
       pasta:
         description: "Opcional: link da pasta da campanha no OneDrive"
         required: false
@@ -79,6 +87,8 @@ jobs:
           GANCHO: ${{ github.event.inputs.gancho }}
           ARROBA: ${{ github.event.inputs.arroba }}
           MODELO: ${{ github.event.inputs.modelo }}
+          TITULOS: ${{ github.event.inputs.titulos }}
+          CORRECOES: ${{ github.event.inputs.correcoes }}
           MODO: ${{ github.event.inputs.modo }}
           FRASES: ${{ github.event.inputs.frases }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

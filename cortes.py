@@ -24,6 +24,9 @@ Configuracao (vem do GitHub, na tela do "Run workflow"):
               "horizontal" (corte longo deitado, tela cheia, nos TRECHOS informados)
   FRASES      opcional, no modo transcrever: falas de cortes curtos, separadas por |.
               O robo mostra em que minuto do video longo cada uma esta
+  TITULOS     opcional: titulo de cada corte, na ordem dos TRECHOS, separados por |
+  CORRECOES   opcional: palavra errada=certa na legenda, separadas por |, ex: borde=Board
+              Nos TRECHOS do modo horizontal, + junta dois pedacos no mesmo video
   TELEGRAM_TOKEN / TELEGRAM_CHAT_ID  (do cofre do GitHub)
 """
 import json
@@ -125,12 +128,16 @@ def duracao(arquivo):
 
 
 # ---------------------------------------------------------------- 2. transcrever
-def transcrever(modelo_nome):
+def transcrever(modelo_nome, trechos=None):
     from faster_whisper import WhisperModel
     log(f"Transcrevendo com o Whisper '{modelo_nome}' (pode levar uns minutos)...")
     modelo = WhisperModel(modelo_nome, device="cpu", compute_type="int8")
-    segs, info = modelo.transcribe(VIDEO, language="pt", word_timestamps=True,
-                                   vad_filter=True, beam_size=5)
+    if trechos:   # so transcreve o que vai ser cortado
+        pontos = [x for a, b in sorted(trechos) for x in (max(0, a - 2), b + 2)]
+        opcoes = {"clip_timestamps": pontos, "condition_on_previous_text": False}
+    else:
+        opcoes = {"vad_filter": True}
+    segs, info = modelo.transcribe(VIDEO, language="pt", word_timestamps=True, beam_size=5, **opcoes)
     frases = []
     for s in segs:
         palavras = [{"w": w.word.strip(), "s": float(w.start), "e": float(w.end)}
@@ -148,6 +155,31 @@ def transcrever(modelo_nome):
             f.write(f"[{mmss(fr['s'])}-{mmss(fr['e'])}] {fr['texto']}\n")
     log(f"Transcricao pronta: {len(frases)} frases.")
     return frases
+
+
+def corrigir(frases, regras):
+    """Troca palavras que o Whisper ouviu errado. Mantem o tempo de cada fala."""
+    def norma(w):
+        return re.sub(r"[^a-z0-9]", "", sem_acento(w.lower()))
+    lista = [r.split("=", 1) for r in regras.split("|") if "=" in r]
+    for f in frases:
+        for errado, certo in lista:
+            alvo, novo, i = [norma(w) for w in errado.split()], certo.split(), 0
+            while alvo and i + len(alvo) <= len(f["palavras"]):
+                grupo = f["palavras"][i:i + len(alvo)]
+                if [norma(p["w"]) for p in grupo] != alvo:
+                    i += 1
+                    continue
+                fim = re.search(r"[.,!?;:]*$", grupo[-1]["w"]).group()
+                ini, tam = grupo[0]["s"], grupo[-1]["e"] - grupo[0]["s"]
+                troca = [{"w": w, "s": ini + tam * k / len(novo), "e": ini + tam * (k + 1) / len(novo)}
+                         for k, w in enumerate(novo)]
+                if troca and fim and not re.search(r"[.,!?;:]$", troca[-1]["w"]):
+                    troca[-1]["w"] += fim
+                f["palavras"][i:i + len(alvo)] = troca
+                i += max(1, len(troca))
+        f["texto"] = " ".join(p["w"] for p in f["palavras"])
+    return [f for f in frases if f["palavras"]]
 
 
 # ---------------------------------------------------------------- 3. escolher trechos
@@ -442,7 +474,7 @@ def janela(cap, s, e, W, H):
     return cw // 2 * 2, ch // 2 * 2, x, y
 
 
-def montar_corte(n, a, b, frases, usar_gancho):
+def montar_corte(n, a, b, frases, usar_gancho, titulo=""):
     import cv2
     palavras = palavras_entre(frases, a, b)
     pedacos = tirar_pausas(palavras, a, b)
@@ -465,7 +497,7 @@ def montar_corte(n, a, b, frases, usar_gancho):
                 cache[tomada] = janela(cap, p0, max(p1, fim_t), W, H)
             planos.append((p0, p1, cache[tomada]))
 
-    titulo = escolher_titulo(palavras)
+    titulo = titulo or escolher_titulo(palavras)
     dur_final = sum(e - s for s, e in pedacos) + FINAL_LIMPO
     leg = os.path.join(PASTA, f"corte_{n}.ass")
     escrever_legenda(leg, palavras, pedacos, titulo, os.environ.get("ARROBA", "@fariassouza.br").strip(), dur_final)
@@ -490,6 +522,7 @@ def montar_corte(n, a, b, frases, usar_gancho):
                    f"pad=1080:1920:0:{FAIXA}:color=0x{MARINHO},"
                    f"drawbox=x=0:y={FAIXA - 6}:w=1080:h=6:color=0x{DOURADO}:t=fill,"
                    f"ass='{leg_ff}':fontsdir='{fontes}'[vf]")
+    log(f"Legenda do corte {n}: " + " ".join(p["w"] for p in palavras))
     saida = os.path.join(PASTA, f"corte_{n}.mp4")
     rodar(["ffmpeg", "-y", "-ss", f"{ini_arq:.3f}", "-to", f"{fim_arq:.3f}", "-i", VIDEO,
            "-filter_complex", ";".join(filtros), "-map", "[vf]", "-map", "[ac]",
@@ -612,16 +645,25 @@ def localizar_frases(frases, falas):
     return linhas
 
 
-def montar_horizontal(n, a, b):
+def montar_horizontal(n, pedacos):
+    """Um video deitado, tela cheia. Com mais de um pedaco, escurece de leve na passagem."""
     arq = os.path.join(PASTA, f"corte_longo_{n}.mp4")
-    dur = b - a
-    rodar(["ffmpeg", "-y", "-ss", f"{a:.3f}", "-i", VIDEO, "-t", f"{dur:.3f}",
-           "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
-                  "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x07122B,setsar=1,fps=30",
-           "-af", f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:d=0.15,afade=t=out:st={max(0, dur - 0.4):.3f}:d=0.4",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "3500k", "-bufsize", "7000k",
-           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
-           "-movflags", "+faststart", arq])
+    entradas, filtros = [], []
+    for i, (a, b) in enumerate(pedacos):
+        d = b - a
+        entradas += ["-ss", f"{a:.3f}", "-t", f"{d:.3f}", "-i", VIDEO]
+        v = f"fade=t=in:d=0.3:color=0x{MARINHO}," if i else ""
+        if i < len(pedacos) - 1:
+            v += f"fade=t=out:st={d - 0.3:.3f}:d=0.3:color=0x{MARINHO},"
+        filtros.append(f"[{i}:v:0]fps=30,scale=1920:1080:force_original_aspect_ratio=decrease,"
+                       f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x{MARINHO},setsar=1,{v}format=yuv420p[v{i}]")
+        filtros.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.1,"
+                       f"afade=t=out:st={max(0, d - 0.3):.3f}:d=0.3[a{i}]")
+    filtros.append("".join(f"[v{i}][a{i}]" for i in range(len(pedacos)))
+                   + f"concat=n={len(pedacos)}:v=1:a=1[v][ac];[ac]loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+    rodar(["ffmpeg", "-y", *entradas, "-filter_complex", ";".join(filtros), "-map", "[v]", "-map", "[a]",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "5M", "-bufsize", "10M",
+           "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-map_metadata", "-1", "-movflags", "+faststart", arq])
     return arq
 
 
@@ -636,23 +678,24 @@ def montar_leve(arq, dur):
 
 
 def main_horizontal(manuais):
-    trechos = trechos_manuais(manuais)
-    if not trechos:
-        sys.exit("O corte horizontal precisa dos TRECHOS, ex: 10:00-20:00")
     total = duracao(VIDEO)
-    for n, (a, b) in enumerate(trechos, 1):
-        b = min(b, total)
-        if b <= a:
+    grupos = [trechos_manuais(g.replace("+", ",")) for g in re.split(r"[,;\n]+", manuais) if "-" in g]
+    if not grupos:
+        sys.exit("O corte horizontal precisa dos TRECHOS, ex: 10:00-20:00 ou 10:00-14:00+20:00-25:00")
+    for n, pedacos in enumerate(grupos, 1):
+        pedacos = [(a, min(b, total)) for a, b in pedacos]
+        if any(b <= a for a, b in pedacos):
             sys.exit(f"Trecho {n} esta fora do video, que tem {mmss(total)}.")
-        log(f"Montando o corte longo {n} ({mmss(a)}-{mmss(b)})...")
-        arq = montar_horizontal(n, a, b)
-        mb = os.path.getsize(arq) / 1e6
-        texto = f"Corte longo {n} · {mmss(a)}-{mmss(b)} do original · {mmss(b - a)} · {mb:.0f} MB"
+        onde = " + ".join(f"{mmss(a)}-{mmss(b)}" for a, b in pedacos)
+        log(f"Montando o corte longo {n} ({onde})...")
+        arq = montar_horizontal(n, pedacos)
+        dur, mb = duracao(arq), os.path.getsize(arq) / 1e6
+        texto = f"Corte longo {n} · {onde} do original · {mmss(dur)} · {mb:.0f} MB"
         if mb < 49:
             telegram("sendVideo", {"caption": texto, "supports_streaming": "true",
                                    "width": "1920", "height": "1080"}, arq, "video")
         else:
-            leve = montar_leve(arq, b - a)
+            leve = montar_leve(arq, dur)
             telegram("sendVideo", {"caption": texto + "\nVersão leve (720p). A de qualidade cheia fica no "
                                    "GitHub, em Actions > Artifacts.", "supports_streaming": "true",
                                    "width": "1280", "height": "720"}, leve, "video")
@@ -678,7 +721,9 @@ def main():
         main_horizontal(manuais)
         log("Pronto!")
         return
-    frases = transcrever(modelo)
+    titulos = [t.strip() for t in os.environ.get("TITULOS", "").split("|")]
+    frases = transcrever(modelo, trechos_manuais(manuais) if manuais else None)
+    frases = corrigir(frases, os.environ.get("CORRECOES", ""))
     if not frases:
         sys.exit("O Whisper nao achou fala nesse video.")
     if modo == "transcrever":
@@ -702,7 +747,8 @@ def main():
     resumo = []
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
-        arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(n, a, b, frases, usar_gancho)
+        arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(
+            n, a, b, frases, usar_gancho, titulos[n - 1] if n <= len(titulos) else "")
         if capa:
             telegram("sendPhoto", {"caption": f"Capa do corte {n} (sem legenda)"}, capa, "photo")
         mb = os.path.getsize(arq) / 1e6
