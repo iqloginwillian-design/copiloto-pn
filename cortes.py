@@ -253,6 +253,20 @@ def trechos_manuais(txt):
     return lista
 
 
+def fechar_frase(frases, a, b):
+    """Se o corte acabou a uma ou duas palavras do ponto final, estica ate ele."""
+    ps = [p for f in frases for p in f["palavras"]]
+    dentro = [i for i, p in enumerate(ps) if p["s"] >= a - 0.05 and p["e"] <= b + 0.05]
+    if not dentro or re.search(r"[.!?]$", ps[dentro[-1]]["w"]):
+        return b
+    for p in ps[dentro[-1] + 1:dentro[-1] + 3]:
+        if p["e"] > b + 1.2:
+            break
+        if re.search(r"[.!?]$", p["w"]):
+            return p["e"] + 0.05
+    return b
+
+
 def tirar_buracos(frases, manuais):
     """Nos TRECHOS, 1:00-1:20+1:25-1:40 e um corte so, sem a fala que fica entre os dois pedacos."""
     trechos, buracos = [], []
@@ -763,6 +777,7 @@ def main():
 
     if manuais:
         trechos, frases = tirar_buracos(frases, manuais)
+        trechos = [(a, fechar_frase(frases, a, b)) for a, b in trechos]
     else:
         trechos = escolher_trechos(frases, qtd, dmin, dmax)
     log("Trechos: " + ", ".join(f"{mmss(a)}-{mmss(b)}" for a, b in trechos))
