@@ -618,6 +618,18 @@ def montar_horizontal(n, a, b):
     return arq
 
 
+def montar_leve(arq, dur):
+    """Versao 720p que cabe nos 50 MB do Telegram, calculada em duas passadas."""
+    saida = arq.replace("corte_longo", "corte_leve")
+    kbps = max(150, int(44 * 8000 / dur) - 96)
+    passe = os.path.join(PASTA, "passe")
+    base = ["ffmpeg", "-y", "-i", arq, "-vf", "scale=1280:720", "-c:v", "libx264", "-preset", "medium",
+            "-b:v", f"{kbps}k", "-pix_fmt", "yuv420p", "-passlogfile", passe]
+    rodar(base + ["-pass", "1", "-an", "-f", "null", os.devnull])
+    rodar(base + ["-pass", "2", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", saida])
+    return saida
+
+
 def main_horizontal(manuais):
     trechos = trechos_manuais(manuais)
     if not trechos:
@@ -635,7 +647,10 @@ def main_horizontal(manuais):
             telegram("sendVideo", {"caption": texto, "supports_streaming": "true",
                                    "width": "1920", "height": "1080"}, arq, "video")
         else:
-            telegram("sendMessage", {"text": texto + "\nGrande demais pro Telegram. O Claude entrega no chat."})
+            leve = montar_leve(arq, b - a)
+            telegram("sendVideo", {"caption": texto + "\nVersão leve (720p). A de qualidade cheia fica no "
+                                   "GitHub, em Actions > Artifacts.", "supports_streaming": "true",
+                                   "width": "1280", "height": "720"}, leve, "video")
 
 
 # ---------------------------------------------------------------- principal
@@ -666,6 +681,10 @@ def main():
         with open(os.path.join(PASTA, "resumo.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(linhas) or "So transcricao.")
         log("\n".join(linhas))
+        log("=== TRANSCRICAO ===")
+        for fr in frases:
+            log(f"[{mmss(fr['s'])}-{mmss(fr['e'])}] {fr['texto']}")
+        log("=== FIM ===")
         telegram("sendMessage", {"text": "📝 Transcrição pronta. Nada foi cortado ainda: "
                                  "falta escolher os trechos no chat."})
         log("Pronto!")
