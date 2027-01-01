@@ -3222,3 +3222,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 01/01/2027 03:30,ANTBUSDT,estudo-venda,143.36,144.18,141.71,0.57,
 01/01/2027 04:45,LTCUSDT,estudo-venda,39.63,39.91,39.07,0.71,
 01/01/2027 04:45,AAVEUSDT,estudo-venda,94.00,94.67,92.65,0.72,
+01/01/2027 05:45,STRKUSDT,estudo,0.078510,0.077502,0.080525,1.28,
+01/01/2027 05:45,INJUSDT,estudo-venda,4.9770,5.0220,4.8870,0.90,
