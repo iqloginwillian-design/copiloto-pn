@@ -619,14 +619,12 @@ def montar_horizontal(n, a, b):
 
 
 def montar_leve(arq, dur):
-    """Versao 720p que cabe nos 50 MB do Telegram, calculada em duas passadas."""
+    """Versao 720p que cabe nos 50 MB do Telegram."""
     saida = arq.replace("corte_longo", "corte_leve")
-    kbps = max(150, int(44 * 8000 / dur) - 96)
-    passe = os.path.join(PASTA, "passe")
-    base = ["ffmpeg", "-y", "-i", arq, "-vf", "scale=1280:720", "-c:v", "libx264", "-preset", "medium",
-            "-b:v", f"{kbps}k", "-pix_fmt", "yuv420p", "-passlogfile", passe]
-    rodar(base + ["-pass", "1", "-an", "-f", "null", os.devnull])
-    rodar(base + ["-pass", "2", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", saida])
+    kbps = max(150, int(43 * 8000 / dur) - 96)
+    rodar(["ffmpeg", "-y", "-i", arq, "-vf", "scale=1280:720,fps=30", "-c:v", "libx264", "-preset", "veryfast",
+           "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.2)}k", "-bufsize", f"{kbps * 2}k",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", saida])
     return saida
 
 
