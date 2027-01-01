@@ -52,7 +52,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q faster-whisper yt-dlp gdown requests pillow "opencv-python-headless==4.10.0.84"
+          pip install -q faster-whisper "av==14.4.0" yt-dlp gdown requests pillow "opencv-python-headless==4.10.0.84"
       - name: Guardar o modelo do Whisper (fica mais rapido da 2a vez)
         uses: actions/cache@v4
         with:
