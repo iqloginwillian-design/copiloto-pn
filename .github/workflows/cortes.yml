@@ -29,6 +29,15 @@ on:
       modelo:
         description: "Whisper: base (rapido), small (bom) ou medium (melhor, lento)"
         default: "small"
+      modo:
+        description: "cortar, transcrever (so le) ou horizontal (corte longo deitado)"
+        type: choice
+        options: [cortar, transcrever, horizontal]
+        default: cortar
+      frases:
+        description: "Modo transcrever: falas de cortes curtos pra achar, separadas por |"
+        required: false
+        default: ""
 
 jobs:
   cortar:
@@ -59,6 +68,8 @@ jobs:
           GANCHO: ${{ github.event.inputs.gancho }}
           ARROBA: ${{ github.event.inputs.arroba }}
           MODELO: ${{ github.event.inputs.modelo }}
+          MODO: ${{ github.event.inputs.modo }}
+          FRASES: ${{ github.event.inputs.frases }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python cortes.py

@@ -19,6 +19,10 @@ Configuracao (vem do GitHub, na tela do "Run workflow"):
   GANCHO      "sim" ou "nao" (padrao nao: a campanha do Farias nao permite)
   ARROBA      arroba pequeno no video (padrao @fariassouza.br)
   MODELO      modelo do Whisper: base, small ou medium (padrao small)
+  MODO        "cortar" (padrao), "transcrever" (so a transcricao, nao corta nada) ou
+              "horizontal" (corte longo deitado, tela cheia, nos TRECHOS informados)
+  FRASES      opcional, no modo transcrever: falas de cortes curtos, separadas por |.
+              O robo mostra em que minuto do video longo cada uma esta
   TELEGRAM_TOKEN / TELEGRAM_CHAT_ID  (do cofre do GitHub)
 """
 import json
@@ -588,6 +592,52 @@ def telegram(metodo, dados, arquivo=None, campo=None):
     return False
 
 
+# ---------------------------------------------------------------- corte longo e deitado
+def localizar_frases(frases, falas):
+    """Mostra em que minuto do video longo esta cada fala de corte curto."""
+    from procurar_original import achar, limpar
+    palavras = [(p["s"], w) for f in frases for p in f["palavras"] for w in limpar(p["w"])]
+    linhas = []
+    for fala in [x.strip() for x in re.split(r"[|\n]+", falas) if x.strip()]:
+        nota, t = achar(fala, palavras)
+        onde = f"esta em {mmss(t)}" if nota >= 0.5 else f"NAO achei (mais parecido em {mmss(t)})"
+        linhas.append(f"{onde} ({nota:.0%}): {fala[:120]}")
+    return linhas
+
+
+def montar_horizontal(n, a, b):
+    arq = os.path.join(PASTA, f"corte_longo_{n}.mp4")
+    dur = b - a
+    rodar(["ffmpeg", "-y", "-ss", f"{a:.3f}", "-i", VIDEO, "-t", f"{dur:.3f}",
+           "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
+                  "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x07122B,setsar=1,fps=30",
+           "-af", f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:d=0.15,afade=t=out:st={max(0, dur - 0.4):.3f}:d=0.4",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "3500k", "-bufsize", "7000k",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+           "-movflags", "+faststart", arq])
+    return arq
+
+
+def main_horizontal(manuais):
+    trechos = trechos_manuais(manuais)
+    if not trechos:
+        sys.exit("O corte horizontal precisa dos TRECHOS, ex: 10:00-20:00")
+    total = duracao(VIDEO)
+    for n, (a, b) in enumerate(trechos, 1):
+        b = min(b, total)
+        if b <= a:
+            sys.exit(f"Trecho {n} esta fora do video, que tem {mmss(total)}.")
+        log(f"Montando o corte longo {n} ({mmss(a)}-{mmss(b)})...")
+        arq = montar_horizontal(n, a, b)
+        mb = os.path.getsize(arq) / 1e6
+        texto = f"Corte longo {n} · {mmss(a)}-{mmss(b)} do original · {mmss(b - a)} · {mb:.0f} MB"
+        if mb < 49:
+            telegram("sendVideo", {"caption": texto, "supports_streaming": "true",
+                                   "width": "1920", "height": "1080"}, arq, "video")
+        else:
+            telegram("sendMessage", {"text": texto + "\nGrande demais pro Telegram. O Claude entrega no chat."})
+
+
 # ---------------------------------------------------------------- principal
 def main():
     link = os.environ.get("LINK", "").strip()
@@ -600,11 +650,26 @@ def main():
     usar_gancho = os.environ.get("GANCHO", "nao").strip().lower() in ("sim", "s", "yes")
     modelo = os.environ.get("MODELO", "small").strip() or "small"
 
+    modo = (os.environ.get("MODO") or "cortar").strip().lower()
+
     baixar(link)
     log(f"Video com {mmss(duracao(VIDEO))}.")
+    if modo == "horizontal":
+        main_horizontal(manuais)
+        log("Pronto!")
+        return
     frases = transcrever(modelo)
     if not frases:
         sys.exit("O Whisper nao achou fala nesse video.")
+    if modo == "transcrever":
+        linhas = localizar_frases(frases, os.environ.get("FRASES", ""))
+        with open(os.path.join(PASTA, "resumo.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(linhas) or "So transcricao.")
+        log("\n".join(linhas))
+        telegram("sendMessage", {"text": "📝 Transcrição pronta. Nada foi cortado ainda: "
+                                 "falta escolher os trechos no chat."})
+        log("Pronto!")
+        return
 
     trechos = trechos_manuais(manuais) if manuais else escolher_trechos(frases, qtd, dmin, dmax)
     log("Trechos: " + ", ".join(f"{mmss(a)}-{mmss(b)}" for a, b in trechos))
