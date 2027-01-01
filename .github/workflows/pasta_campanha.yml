@@ -1,0 +1,35 @@
+name: Listar pasta da campanha
+
+on:
+  workflow_dispatch:
+    inputs:
+      pasta:
+        description: "Link da pasta da campanha no OneDrive"
+        required: true
+      subpasta:
+        description: "Opcional: so uma pasta, ex: 03 YouTube"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  listar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Esconder o link da pasta no registro
+        run: |
+          P=$(jq -r '.inputs.pasta // ""' "$GITHUB_EVENT_PATH")
+          if [ -n "$P" ]; then
+            echo "::add-mask::$P"
+            echo "ONEDRIVE_PASTA=$P" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/checkout@v4
+      - name: Listar
+        env:
+          SUB: ${{ github.event.inputs.subpasta }}
+        run: |
+          pip install -q requests
+          python onedrive.py listar "$SUB"

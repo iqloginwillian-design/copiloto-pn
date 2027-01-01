@@ -38,12 +38,23 @@ on:
         description: "Modo transcrever: falas de cortes curtos pra achar, separadas por |"
         required: false
         default: ""
+      pasta:
+        description: "Opcional: link da pasta da campanha no OneDrive"
+        required: false
+        default: ""
 
 jobs:
   cortar:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
+      - name: Esconder o link da pasta no registro
+        run: |
+          P=$(jq -r '.inputs.pasta // ""' "$GITHUB_EVENT_PATH")
+          if [ -n "$P" ]; then
+            echo "::add-mask::$P"
+            echo "ONEDRIVE_PASTA=$P" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

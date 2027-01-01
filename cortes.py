@@ -11,7 +11,8 @@ Robo de Cortes do Willian
 5. Manda os cortes e a transcricao no seu Telegram. Postar fica com voce.
 
 Configuracao (vem do GitHub, na tela do "Run workflow"):
-  LINK        link do video ou caminho do arquivo no repositorio
+  LINK        link do video, caminho do arquivo no repositorio ou, pra pegar direto da pasta
+              da campanha no OneDrive, "campanha: 02 Podcast e outros brutos/PODCAST 25_11/nome.MOV"
   QUANTIDADE  quantos cortes (padrao 5)
   DUR_MIN     duracao minima de cada corte, em segundos (padrao 15)
   DUR_MAX     duracao maxima, em segundos (padrao 60)
@@ -95,6 +96,12 @@ def baixar(link):
     if os.path.exists(link):
         log(f"Usando o arquivo do repositorio: {link}")
         rodar(["ffmpeg", "-y", "-i", link, "-c", "copy", VIDEO])
+        return
+    if link.lower().startswith("campanha:"):
+        from onedrive import Pasta
+        log("Baixando direto da pasta da campanha...")
+        tam = Pasta(os.environ["ONEDRIVE_PASTA"]).baixar(link.split(":", 1)[1].strip(), VIDEO)
+        log(f"Baixado: {tam / 1e6:.0f} MB.")
         return
     if "drive.google.com" in link:
         log("Baixando do Google Drive...")
