@@ -135,7 +135,7 @@ def transcrever(modelo_nome, trechos=None):
     if trechos:   # so transcreve o que vai ser cortado
         juntos = []   # trechos vizinhos viram um so, pra nenhuma palavra sair repetida
         for a, b in sorted(trechos):
-            if juntos and a - 2 <= juntos[-1][1]:
+            if juntos and a - 30 <= juntos[-1][1]:
                 juntos[-1][1] = max(juntos[-1][1], b + 2)
             else:
                 juntos.append([max(0, a - 2), b + 2])
@@ -251,6 +251,19 @@ def trechos_manuais(txt):
             a, b = parte.split("-", 1)
             lista.append((ler_tempo(a), ler_tempo(b)))
     return lista
+
+
+def tirar_buracos(frases, manuais):
+    """Nos TRECHOS, 1:00-1:20+1:25-1:40 e um corte so, sem a fala que fica entre os dois pedacos."""
+    trechos, buracos = [], []
+    for grupo in re.split(r"[,;\n]+", manuais):
+        ps = trechos_manuais(grupo.replace("+", ","))
+        if ps:
+            trechos.append((ps[0][0], ps[-1][1]))
+            buracos += [(x[1], y[0]) for x, y in zip(ps, ps[1:])]
+    for f in frases:
+        f["palavras"] = [p for p in f["palavras"] if not any(i <= p["s"] + 0.05 < j for i, j in buracos)]
+    return trechos, [f for f in frases if f["palavras"]]
 
 
 # ---------------------------------------------------------------- 4. montar o corte
@@ -728,7 +741,7 @@ def main():
         log("Pronto!")
         return
     titulos = [t.strip() for t in os.environ.get("TITULOS", "").split("|")]
-    frases = transcrever(modelo, trechos_manuais(manuais) if manuais else None)
+    frases = transcrever(modelo, trechos_manuais(manuais.replace("+", ",")) if manuais else None)
     frases = corrigir(frases, os.environ.get("CORRECOES", ""))
     if not frases:
         sys.exit("O Whisper nao achou fala nesse video.")
@@ -748,7 +761,10 @@ def main():
         log("Pronto!")
         return
 
-    trechos = trechos_manuais(manuais) if manuais else escolher_trechos(frases, qtd, dmin, dmax)
+    if manuais:
+        trechos, frases = tirar_buracos(frases, manuais)
+    else:
+        trechos = escolher_trechos(frases, qtd, dmin, dmax)
     log("Trechos: " + ", ".join(f"{mmss(a)}-{mmss(b)}" for a, b in trechos))
 
     telegram("sendMessage", {"text": f"✂️ Robô de cortes: {len(trechos)} corte(s) saindo do forno..."})
