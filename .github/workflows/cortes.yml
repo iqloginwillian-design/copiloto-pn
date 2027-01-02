@@ -67,6 +67,14 @@ on:
         description: "Opcional: opiniao do canal no fim de cada corte, separadas por |"
         required: false
         default: ""
+      baloes:
+        description: "Opcional: fala do balao da capa de cada corte, linhas com / e cortes com |"
+        required: false
+        default: ""
+      nome:
+        description: "Opcional: nome de quem fala, na etiqueta da capa"
+        required: false
+        default: ""
 
 # dois envios ao mesmo tempo estragam a chave do TikTok: um espera o outro
 concurrency:
@@ -96,7 +104,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q faster-whisper "av==16.1.0" yt-dlp gdown requests pillow "opencv-python-headless==4.10.0.84"
+          pip install -q faster-whisper "av==16.1.0" yt-dlp gdown requests pillow "opencv-python-headless==4.10.0.84" "rembg[cpu]"
       - name: Guardar o modelo do Whisper (fica mais rapido da 2a vez)
         uses: actions/cache@v4
         with:
@@ -118,6 +126,8 @@ jobs:
           ABRE: ${{ github.event.inputs.abre }}
           FECHA: ${{ github.event.inputs.fecha }}
           TIKTOK: ${{ github.event.inputs.tiktok }}
+          BALOES: ${{ github.event.inputs.baloes }}
+          NOME: ${{ github.event.inputs.nome }}
           MODO: ${{ github.event.inputs.modo }}
           FRASES: ${{ github.event.inputs.frases }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

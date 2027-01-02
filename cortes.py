@@ -442,7 +442,7 @@ def titulo_em_linhas(titulo):
 _detector = None
 
 
-def achar_rosto(img):
+def achar_rosto(img, completo=False):
     """Centro (x, y) e altura do maior rosto do quadro, ou None."""
     global _detector
     import cv2
@@ -456,6 +456,8 @@ def achar_rosto(img):
     if faces is None or not len(faces):
         return None
     f = max(faces, key=lambda r: r[2] * r[3])
+    if completo:
+        return [v / esc for v in f[:14]]
     return (f[0] + f[2] / 2) / esc, (f[1] + f[3] / 2) / esc, f[3] / esc
 
 
@@ -526,7 +528,7 @@ def janela(cap, s, e, W, H):
     return cw // 2 * 2, ch // 2 * 2, x, y
 
 
-def montar_corte(n, a, b, frases, usar_gancho, titulo=""):
+def montar_corte(n, a, b, frases, usar_gancho, titulo="", balao=""):
     import cv2
     palavras = palavras_entre(frases, a, b)
     pedacos = tirar_pausas(palavras, a, b)
@@ -582,7 +584,15 @@ def montar_corte(n, a, b, frases, usar_gancho, titulo=""):
            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-map_metadata", "-1",
            "-movflags", "+faststart", saida])
     texto_inicio = " ".join(p["w"] for p in palavras[:14])
-    capa = fazer_capa(n, cap, palavras, planos, titulo)
+    com = sum(1 for s, e, _ in planos if (q := ler_quadro(cap, (s + e) / 2)) is not None and achar_rosto(q))
+    log(f"Rosto na tela em {com} de {len(planos)} pedacos do corte {n}.")
+    capa = None
+    if balao:
+        try:
+            capa = capa_nova(n, cap, palavras, planos, titulo, balao, os.environ.get("NOME", "").strip())
+        except Exception as e:      # a capa nunca pode derrubar o corte
+            log(f"A capa nova falhou ({type(e).__name__}: {e}). Indo de capa simples.")
+    capa = capa or [c for c in [fazer_capa(n, cap, palavras, planos, titulo)] if c]
     cap.release()
     return saida, dur_final, texto_inicio, bool(gancho), titulo, capa
 
@@ -721,6 +731,126 @@ def fazer_capa(n, cap, palavras, planos, titulo):
     saida = os.path.join(PASTA, f"capa_{n}.jpg")
     capa.save(saida, quality=92)
     return saida
+
+
+# ---------------------------------------------------------------- capa nova (rosto recortado, balao e titulo grande)
+def capa_nova(n, cap, palavras, planos, titulo, balao, nome, quantas=2):
+    """Recorta a pessoa do fundo e monta a capa em pe. Devolve ate `quantas` opcoes, com fotos diferentes.
+    Tudo que importa fica entre y=250 e y=1670, que e o que aparece na grade do perfil (3:4)."""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+    from rembg import new_session, remove
+    soma = {}
+    for s, e, jan in planos:
+        soma[jan] = soma.get(jan, 0) + e - s
+    principal = [pl for pl in planos if pl[2] == max(soma, key=soma.get)]
+    dentro = lambda t: any(s <= t <= e for s, e, _ in principal)
+    tempos = [((p["e"] + q["s"]) / 2, 0.5) for p, q in zip(palavras, palavras[1:]) if q["s"] - p["e"] > 0.12]
+    ini, fim = min(s for s, _, _ in principal), max(e for _, e, _ in principal)
+    tempos += [(ini + (fim - ini) * (k + 0.5) / 60, 0) for k in range(60)]
+    fotos = []
+    for t, bonus in tempos:
+        img = ler_quadro(cap, t) if dentro(t) else None
+        r = achar_rosto(img, completo=True) if img is not None else None
+        if r is None:
+            continue
+        x, y, w, h = [int(v) for v in r[:4]]
+        olho1, olho2, nariz = r[4:6], r[6:8], r[8:10]
+        rosto = img[max(0, y):y + h, max(0, x):x + w]
+        if h < 60 or rosto.size == 0:
+            continue
+        cinza = cv2.resize(cv2.cvtColor(rosto, cv2.COLOR_BGR2GRAY), (200, 260))
+        nitido = cv2.Laplacian(cinza, cv2.CV_64F).var()
+        lado = abs(nariz[0] - (olho1[0] + olho2[0]) / 2) / w        # 0 = de frente
+        torto = abs(olho1[1] - olho2[1]) / w
+        # olho aberto tem branco e preto perto um do outro
+        abertura = 0
+        for ox, oy in (olho1, olho2):
+            m = int(w * 0.1)
+            pedaco = img[max(0, int(oy) - m // 2):int(oy) + m // 2 + 1, max(0, int(ox) - m):int(ox) + m + 1]
+            abertura += float(np.std(pedaco)) / 2 if pedaco.size else 0
+        # boca aberta deixa uma mancha escura entre os cantos da boca
+        b1, b2 = r[10:12], r[12:14]
+        bx, by, bl = (b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2, max(4, abs(b1[0] - b2[0]) * 0.3)
+        boca = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)[max(0, int(by - h * 0.05)):int(by + h * 0.09),
+                                                    max(0, int(bx - bl)):int(bx + bl)]
+        escuro = float((boca < 0.38 * np.median(cinza)).mean()) if boca.size else 1
+        bonus -= 5 * escuro
+        fotos.append([t, nitido, lado, torto, abertura, bonus, (x, y, w, h), img])
+    if not fotos:
+        return []
+    mn, ma = max(f[1] for f in fotos), max(f[4] for f in fotos)
+    nota = lambda f: 1.3 * f[1] / mn + 1.2 * f[4] / (ma or 1) + f[5] - 4 * f[2] - 2 * f[3]
+    escolhidas = []
+    for f in sorted(fotos, key=nota, reverse=True):
+        if all(abs(f[0] - g[0]) > 2 for g in escolhidas):
+            escolhidas.append(f)
+        if len(escolhidas) == quantas:
+            break
+    sessao = new_session("isnet-general-use")
+    navy, ouro = tuple(bytes.fromhex(MARINHO)), tuple(bytes.fromhex(DOURADO))
+    anton, pop = os.path.join(RECURSOS, "Anton-Regular.ttf"), os.path.join(RECURSOS, "Poppins-Bold.ttf")
+
+    def cabe(d, txt, arq, larg, tam):
+        while tam > 30 and d.textlength(txt, font=ImageFont.truetype(arq, tam)) > larg:
+            tam -= 3
+        return ImageFont.truetype(arq, tam)
+
+    L, A, saidas = 1080, 1920, []
+    for k, f in enumerate(escolhidas, 1):
+        x, y, w, h = f[6]
+        foto = Image.fromarray(cv2.cvtColor(f[7], cv2.COLOR_BGR2RGB))
+        m = int(h * 2.6)          # so a regiao da pessoa, pra o recorte nao pegar grafico nem objeto
+        caixa = (max(0, x + w // 2 - m), max(0, y - h), min(foto.width, x + w // 2 + m), min(foto.height, y + int(h * 3.4)))
+        foto = foto.crop(caixa)
+        masc = remove(foto, session=sessao, only_mask=True, post_process_mask=True)
+        esc = 480 / h
+        novo = (int(foto.width * esc), int(foto.height * esc))
+        foto = foto.resize(novo, Image.LANCZOS).filter(ImageFilter.UnsharpMask(2.2, 70, 2))
+        masc = masc.resize(novo, Image.LANCZOS).filter(ImageFilter.GaussianBlur(2))
+        pos = (int(540 - (x + w / 2 - caixa[0]) * esc), int(625 - (y - caixa[1]) * esc))
+        M = Image.new("L", (L, A)); M.paste(masc, pos)
+        F = Image.new("RGB", (L, A), navy)
+        luz = Image.radial_gradient("L").resize((1500, 1500)).point(lambda v: max(0, 150 - v))
+        c = Image.new("L", (L, A)); c.paste(luz, (-210, 200))
+        F.paste(Image.new("RGB", (L, A), (38, 66, 128)), (0, 0), c)
+        F.paste(Image.new("RGB", (L, A), ouro), (0, 0), M.filter(ImageFilter.GaussianBlur(24)).point(lambda v: int(v * .6)))
+        frente = Image.new("RGB", (L, A))
+        frente.paste(ImageEnhance.Contrast(ImageEnhance.Brightness(foto).enhance(1.07)).enhance(1.05), pos)
+        F.paste(frente, (0, 0), M)
+        g = Image.new("L", (1, A))
+        for yy in range(A):
+            g.putpixel((0, yy), int(max(0, min(1, (yy - 1170) / 150)) * 252))
+        F.paste(Image.new("RGB", (L, A), navy), (0, 0), g.resize((L, A)))
+        if balao:
+            S, (x0, y0, x1, y1) = 2, (165, 275, 915, 505)
+            b = Image.new("RGBA", (L * S, A * S)); d = ImageDraw.Draw(b)
+            for cor, e in (((10, 10, 10, 255), 8 * S), ((255, 255, 255, 255), 0)):
+                d.polygon([(745 * S + e * .5, 585 * S + e * 1.8), ((x1 - 260) * S - e * 1.3, (y1 - 30) * S),
+                           ((x1 - 140) * S + e * 1.3, (y1 - 30) * S)], fill=cor)
+                d.rounded_rectangle((x0 * S - e, y0 * S - e, x1 * S + e, y1 * S + e), radius=70 * S, fill=cor)
+            b = b.resize((L, A), Image.LANCZOS); F.paste(b, (0, 0), b)
+        d = ImageDraw.Draw(F)
+        if balao:
+            ls = [t.strip().upper() for t in balao.split("/")]
+            alt = (y1 - y0 - 36) / len(ls)
+            for i, t in enumerate(ls):
+                d.text((540, y0 + 18 + alt * (i + .5)), t, font=cabe(d, t, pop, x1 - x0 - 80, int(alt * .88)),
+                       fill=(196, 20, 28) if i == len(ls) - 1 else (15, 15, 15), anchor="mm")
+        ls = [t.upper() for t in titulo_em_linhas(titulo)][:3]
+        centros, tam = {1: ([1440], 230), 2: ([1345, 1530], 200), 3: ([1320, 1450, 1585], 135)}[len(ls)]
+        for i, (t, yy) in enumerate(zip(ls, centros)):
+            d.text((540, yy), t, font=cabe(d, t, anton, 980, tam), fill=ouro if i == len(ls) - 1 else "white",
+                   stroke_width=9, stroke_fill="black", anchor="mm")
+        if nome:
+            f34 = ImageFont.truetype(pop, 34); lg = d.textlength(nome.upper(), font=f34)
+            d.rounded_rectangle((540 - lg / 2 - 24, 1186, 540 + lg / 2 + 24, 1244), 10, fill=ouro)
+            d.text((540, 1215), nome.upper(), font=f34, fill=navy, anchor="mm")
+        arq = os.path.join(PASTA, f"capa_nova_{n}_{k}.jpg")
+        F.save(arq, quality=95)
+        saidas.append(arq)
+    return saidas
 
 
 # ---------------------------------------------------------------- 5. Telegram
@@ -873,13 +1003,14 @@ def main():
     telegram("sendMessage", {"text": f"✂️ Robô de cortes: {len(trechos)} corte(s) saindo do forno..."})
     resumo, rascunhos = [], []
     lista = lambda nome: [p.strip() for p in os.environ.get(nome, "").split("|")]
-    posts, abres, fechas = lista("POSTS"), lista("ABRE"), lista("FECHA")
+    posts, abres, fechas, baloes = lista("POSTS"), lista("ABRE"), lista("FECHA"), lista("BALOES")
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
         arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(
-            n, a, b, frases, usar_gancho, titulos[n - 1] if n <= len(titulos) else "")
-        if capa:
-            telegram("sendPhoto", {"caption": f"Capa do corte {n} (sem legenda)"}, capa, "photo")
+            n, a, b, frases, usar_gancho, titulos[n - 1] if n <= len(titulos) else "",
+            baloes[n - 1] if n <= len(baloes) else "")
+        for k, c in enumerate(capa, 1):     # documento: o Telegram nao estraga a qualidade da imagem
+            telegram("sendDocument", {"caption": f"Capa do corte {n}" + (f", opcao {k}" if len(capa) > 1 else "")}, c, "document")
         abre, fecha = abres[n - 1] if n <= len(abres) else "", fechas[n - 1] if n <= len(fechas) else ""
         por_textos(arq, abre, fecha)
         dur += TEMPO_FECHA if fecha else 0
