@@ -59,6 +59,14 @@ on:
         description: "Opcional: legenda do post de cada corte, separadas por |"
         required: false
         default: ""
+      abre:
+        description: "Opcional: texto do canal no comeco de cada corte, separados por |"
+        required: false
+        default: ""
+      fecha:
+        description: "Opcional: opiniao do canal no fim de cada corte, separadas por |"
+        required: false
+        default: ""
 
 # dois envios ao mesmo tempo estragam a chave do TikTok: um espera o outro
 concurrency:
@@ -105,6 +113,9 @@ jobs:
           TITULOS: ${{ github.event.inputs.titulos }}
           CORRECOES: ${{ github.event.inputs.correcoes }}
           POSTS: ${{ github.event.inputs.posts }}
+          ABRE: ${{ github.event.inputs.abre }}
+          FECHA: ${{ github.event.inputs.fecha }}
+          TIKTOK: ${{ github.event.inputs.tiktok }}
           MODO: ${{ github.event.inputs.modo }}
           FRASES: ${{ github.event.inputs.frases }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

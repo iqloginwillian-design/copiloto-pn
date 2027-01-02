@@ -586,6 +586,63 @@ def montar_corte(n, a, b, frases, usar_gancho, titulo=""):
     return saida, dur_final, texto_inicio, bool(gancho), titulo, capa
 
 
+# ---------------------------------------------------------------- textos do canal (abertura e fim)
+TEMPO_ABRE, TEMPO_FECHA = 3.5, 3.0
+
+
+def por_textos(arq, abre, fecha):
+    """Comentario escrito do proprio canal: um texto no comeco e uma opiniao/pergunta no fim,
+    sobre o ultimo quadro escurecido. E do canal, nunca assinado como fala do convidado."""
+    def quebrar(t, largura):
+        linhas = [""]
+        for w in re.sub(r"[{}\\\\]", "", t).split():
+            if linhas[-1] and len(linhas[-1]) + 1 + len(w) > largura:
+                linhas.append("")
+            linhas[-1] = (linhas[-1] + " " + w).strip()
+        return (chr(92) + "N").join(linhas)
+    if not (abre or fecha):
+        return arq
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
+                                "-of", "csv=p=0", arq], capture_output=True, text=True).stdout.strip().strip(","))
+    extra = TEMPO_FECHA if fecha else 0
+    leg = arq[:-4] + "_textos.ass"
+    with open(leg, "w", encoding="utf-8") as f:
+        f.write("""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Abre,Poppins,76,&H4FC3F2,&H00FFFFFF,&H002B1207,&H502B1207,-1,0,0,0,100,100,0,0,1,5,3,8,60,60,1335,1
+Style: Fecha,Poppins,140,&H00FFFFFF,&H00FFFFFF,&H002B1207,&H502B1207,-1,0,0,0,100,100,0,0,1,4,3,5,70,70,0,1
+Style: Canal,Poppins,64,&H4FC3F2,&H00FFFFFF,&H002B1207,&H502B1207,-1,0,0,0,100,100,0,0,1,3,2,8,60,60,1330,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+""")
+        if abre:
+            f.write(f"Dialogue: 2,{cor_ass(0)},{cor_ass(min(TEMPO_ABRE, dur))},Abre,,0,0,0,,{{\\fad(0,250)}}{quebrar(abre, 28)}\n")
+        if fecha:
+            f.write(f"Dialogue: 2,{cor_ass(dur)},{cor_ass(dur + extra)},Fecha,,0,0,0,,{{\\fad(200,0)}}{quebrar(fecha, 17)}\n")
+            f.write(f"Dialogue: 2,{cor_ass(dur)},{cor_ass(dur + extra)},Canal,,0,0,0,,{os.environ.get('CANAL') or 'Cortes Negócio'}\n")
+    pronto = arq[:-4] + "_pronto.mp4"
+    f_ass = f"ass='{leg}':fontsdir='{RECURSOS}'"
+    if fecha:
+        v = (f"[0:v]split[a][b];[b]trim=start={max(0, dur - 0.1):.3f},setpts=PTS-STARTPTS,select='eq(n,0)',boxblur=18,"
+             f"drawbox=c=0x{MARINHO}@0.72:t=fill,loop=loop={int(extra * 30)}:size=1,setpts=N/30/TB,trim=duration={extra},setsar=1[fim];"
+             f"[a]fps=30,setsar=1[ini];[ini][fim]concat=n=2:v=1:a=0,{f_ass}[v]")
+    else:
+        v = f"[0:v]{f_ass}[v]"
+    rodar(["ffmpeg", "-y", "-i", arq, "-filter_complex", v + f";[0:a]apad=whole_dur={dur + extra:.3f}[a0]",
+           "-map", "[v]", "-map", "[a0]", "-t", f"{dur + extra:.3f}",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "6M", "-bufsize", "9M",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", pronto])
+    os.replace(pronto, arq)
+    return arq
+
+
 # ---------------------------------------------------------------- capa
 def fazer_capa(n, cap, palavras, planos, titulo):
     """Capa no mesmo visual do video, SEM legenda. Usa um quadro nitido, numa pausa da fala
@@ -804,13 +861,17 @@ def main():
 
     telegram("sendMessage", {"text": f"✂️ Robô de cortes: {len(trechos)} corte(s) saindo do forno..."})
     resumo, rascunhos = [], []
-    posts = [p.strip() for p in os.environ.get("POSTS", "").split("|")]
+    lista = lambda nome: [p.strip() for p in os.environ.get(nome, "").split("|")]
+    posts, abres, fechas = lista("POSTS"), lista("ABRE"), lista("FECHA")
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
         arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(
             n, a, b, frases, usar_gancho, titulos[n - 1] if n <= len(titulos) else "")
         if capa:
             telegram("sendPhoto", {"caption": f"Capa do corte {n} (sem legenda)"}, capa, "photo")
+        abre, fecha = abres[n - 1] if n <= len(abres) else "", fechas[n - 1] if n <= len(fechas) else ""
+        por_textos(arq, abre, fecha)
+        dur += TEMPO_FECHA if fecha else 0
         mb = os.path.getsize(arq) / 1e6
         legenda = (f"Corte {n} · trecho {mmss(a)}-{mmss(b)} do original · {dur:.0f}s"
                    f"{' · com gancho' if tem_gancho else ''}\nTítulo: {titulo}\nComeça com: \"{inicio[:200]}\"")
@@ -822,6 +883,8 @@ def main():
         else:
             telegram("sendVideo", {"caption": legenda, "supports_streaming": "true",
                                    "width": "720", "height": "1280"}, montar_leve(arq, dur), "video")
+        if n <= len(posts) and posts[n - 1] and os.environ.get("TIKTOK") != "sim":
+            telegram("sendMessage", {"text": posts[n - 1]})     # legenda do post, facil de copiar
     telegram("sendDocument", {"caption": "Transcrição completa, com os tempos. Se quiser outros "
                               "trechos, me manda que eu escolho."},
              os.path.join(PASTA, "transcricao.txt"), "document")
