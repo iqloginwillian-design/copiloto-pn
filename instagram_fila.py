@@ -4,14 +4,20 @@ import json, os, sys, time
 import requests
 import instagram_postar as ig
 
+CAPAS = "https://raw.githubusercontent.com/iqloginwillian-design/copiloto-pn/ig-fila"
 PASTA = os.environ.get("FILA", "fila")
 LIMITE = int(os.environ.get("LIMITE") or 1)
 INTERVALO = float(os.environ.get("INTERVALO_MIN") or 45) * 60
 
 
+def chave(t):
+    # o Instagram devolve a legenda sem o arroba
+    return " ".join((t or "").replace("@", "").split())
+
+
 def no_perfil():
-    d = ig.pedir("GET", f"{ig.CONTA}/media", fields="caption,permalink,timestamp,media_product_type", limit="50")
-    return {" ".join((m.get("caption") or "").split()): m for m in d.get("data", [])}
+    d = ig.pedir("GET", f"{ig.CONTA}/media", fields="caption,permalink,timestamp,media_product_type,thumbnail_url", limit="50")
+    return {chave(m.get("caption")): m for m in d.get("data", [])}
 
 
 def main():
@@ -23,18 +29,20 @@ def main():
         for k, m in list(ja.items())[:10]:
             print("perfil legenda:", m.get("media_product_type"), m.get("permalink"), repr(k), flush=True)
         for it in fila:
-            if " ".join(it["post"].split()) in ja:
+            if chave(it["post"]) in ja:
                 print(f"{it['arq']}: ja estava no perfil", flush=True); continue
             if feitos >= LIMITE:
                 break
             if feitos:
                 time.sleep(INTERVALO)
-            link = ig.publicar(os.path.join(PASTA, it["arq"]), it["post"], capa_ms=it["capa_ms"])
+            link = ig.publicar(os.path.join(PASTA, it["arq"]), it["post"], capa_ms=it["capa_ms"],
+                               capa_url=f"{CAPAS}/{it['capa']}" if it.get("capa") else "")
             feitos += 1
             print(f"{it['arq']}: PUBLICADO {link}", flush=True)
             ig.avisar(f"✅ Instagram: \"{it['titulo']}\" publicado.\n{link}")
+        time.sleep(20)
         ja = no_perfil()
-        faltam = [i["arq"] for i in fila if " ".join(i["post"].split()) not in ja]
+        faltam = [i["arq"] for i in fila if chave(i["post"]) not in ja]
         print("conferencia no perfil, faltam:", faltam or "nenhum", flush=True)
     except (ig.Erro, requests.RequestException, ValueError, KeyError) as e:
         msg = str(e) if isinstance(e, ig.Erro) else "a conexao caiu (" + type(e).__name__ + ")"
