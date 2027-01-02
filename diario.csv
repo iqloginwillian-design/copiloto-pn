@@ -3328,3 +3328,5 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 02/01/2027 11:15,MSTRBUSDT,estudo-venda,60.09,60.83,58.61,1.23,
 02/01/2027 11:15,HBARUSDT,estudo-venda,0.040830,0.041371,0.039747,1.33,
 02/01/2027 11:15,CRCLBUSDT,estudo-venda,41.78,42.32,40.70,1.30,
+02/01/2027 12:00,ADAUSDT,estudo-venda,0.11790,0.11922,0.11526,1.12,
+02/01/2027 12:00,ONDOUSDT,estudo-venda,0.12690,0.12813,0.12444,0.97,
