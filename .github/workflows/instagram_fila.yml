@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: |
-          pip install -q requests cryptography
+          pip install -q requests cryptography pillow
           python instagram_fila.py
         env:
           LIMITE: ${{ github.event.inputs.limite }}

@@ -42,6 +42,14 @@ def main():
             ig.avisar(f"✅ Instagram: \"{it['titulo']}\" publicado.\n{link}")
         time.sleep(20)
         ja = no_perfil()
+        for it in fila:
+            m = ja.get(chave(it["post"]))
+            if m and m.get("thumbnail_url") and it.get("capa"):
+                from PIL import Image, ImageChops, ImageStat
+                um = Image.open(requests.get(m["thumbnail_url"], stream=True, timeout=60).raw).convert("L").resize((90, 160))
+                dois = Image.open(os.path.join(PASTA, it["capa"])).convert("L").resize((90, 160))
+                dif = ImageStat.Stat(ImageChops.difference(um, dois)).mean[0]
+                print(f"capa de {it['arq']}: {'certa' if dif < 12 else 'DIFERENTE'} ({dif:.0f})", flush=True)
         faltam = [i["arq"] for i in fila if chave(i["post"]) not in ja]
         print("conferencia no perfil, faltam:", faltam or "nenhum", flush=True)
     except (ig.Erro, requests.RequestException, ValueError, KeyError) as e:
