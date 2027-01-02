@@ -594,12 +594,22 @@ def por_textos(arq, abre, fecha):
     """Comentario escrito do proprio canal: um texto no comeco e uma opiniao/pergunta no fim,
     sobre o ultimo quadro escurecido. E do canal, nunca assinado como fala do convidado."""
     def quebrar(t, largura):
-        linhas = [""]
-        for w in re.sub(r"[{}\\\\]", "", t).split():
-            if linhas[-1] and len(linhas[-1]) + 1 + len(w) > largura:
-                linhas.append("")
-            linhas[-1] = (linhas[-1] + " " + w).strip()
-        return (chr(92) + "N").join(linhas)
+        """Usa o minimo de linhas e deixa todas com tamanho parecido (sem palavra sozinha)."""
+        ws = re.sub(r"[{}\\\\]", "", t).split()
+        def montar(larg):
+            linhas = [""]
+            for w in ws:
+                if linhas[-1] and len(linhas[-1]) + 1 + len(w) > larg:
+                    linhas.append("")
+                linhas[-1] = (linhas[-1] + " " + w).strip()
+            return linhas
+        melhor = montar(largura)
+        for larg in range(largura - 1, 5, -1):
+            tenta = montar(larg)
+            if len(tenta) > len(melhor):
+                break
+            melhor = tenta
+        return (chr(92) + "N").join(melhor)
     if not (abre or fecha):
         return arq
     dur = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
