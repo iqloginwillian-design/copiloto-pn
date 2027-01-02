@@ -1,6 +1,6 @@
 """Roda UMA vez no notebook: liga a conta do TikTok ao robo. So usa o Python puro.
 No app do TikTok, cadastrar o endereco: http://127.0.0.1:3455/callback/"""
-import hashlib, http.server, json, secrets, urllib.parse, urllib.request, webbrowser
+import hashlib, http.server, json, secrets, urllib.error, urllib.parse, urllib.request, webbrowser
 
 VOLTA = "http://127.0.0.1:3455/callback/"
 
@@ -49,5 +49,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except urllib.error.HTTPError as e:
+        print("\nO TikTok recusou:", e.read().decode("utf-8", "replace")[:300])
+    except Exception as e:
+        print("\nDeu erro:", type(e).__name__, e)
     input("\nAperta Enter pra fechar.")
