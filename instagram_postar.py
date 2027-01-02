@@ -24,7 +24,7 @@ def pedir(metodo, caminho, **dados):
     return r
 
 
-def publicar(arq, legenda):
+def publicar(arq, legenda, so_teste=False):
     c = pedir("POST", f"{CONTA}/media", media_type="REELS", upload_type="resumable",
               caption=legenda[:2200], share_to_feed="true", thumb_offset="1500")
     tam = os.path.getsize(arq)
@@ -42,6 +42,8 @@ def publicar(arq, legenda):
         time.sleep(float(os.environ.get("IG_ESPERA", "15")))
     else:
         raise Erro("o Instagram demorou demais pra processar. Nada foi publicado.")
+    if so_teste:
+        return "video aceito e processado; NADA foi publicado"
     # daqui pra frente nao tenta de novo: repetir poderia publicar duas vezes
     p = pedir("POST", f"{CONTA}/media_publish", creation_id=c["id"])
     try:
