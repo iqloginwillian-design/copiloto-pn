@@ -75,6 +75,11 @@ on:
         description: "Opcional: nome de quem fala, na etiqueta da capa"
         required: false
         default: ""
+      instagram:
+        description: "PUBLICAR os cortes no Instagram (vai direto pro ar)"
+        type: choice
+        options: [nao, sim]
+        default: nao
 
 # dois envios ao mesmo tempo estragam a chave do TikTok: um espera o outro
 concurrency:
@@ -144,6 +149,16 @@ jobs:
         run: |
           pip install -q cryptography
           python tiktok_rascunho.py
+      - name: Publicar no Instagram
+        if: ${{ !cancelled() && github.event.inputs.instagram == 'sim' }}
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          pip install -q cryptography
+          python instagram_postar.py
       - name: Guardar so a transcricao (os videos vao apenas pro Telegram)
         if: always()
         uses: actions/upload-artifact@v4
