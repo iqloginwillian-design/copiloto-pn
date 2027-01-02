@@ -803,7 +803,8 @@ def main():
     log("Trechos: " + ", ".join(f"{mmss(a)}-{mmss(b)}" for a, b in trechos))
 
     telegram("sendMessage", {"text": f"✂️ Robô de cortes: {len(trechos)} corte(s) saindo do forno..."})
-    resumo = []
+    resumo, rascunhos = [], []
+    posts = [p.strip() for p in os.environ.get("POSTS", "").split("|")]
     for n, (a, b) in enumerate(trechos, 1):
         log(f"Montando o corte {n} ({mmss(a)}-{mmss(b)})...")
         arq, dur, inicio, tem_gancho, titulo, capa = montar_corte(
@@ -814,6 +815,7 @@ def main():
         legenda = (f"Corte {n} · trecho {mmss(a)}-{mmss(b)} do original · {dur:.0f}s"
                    f"{' · com gancho' if tem_gancho else ''}\nTítulo: {titulo}\nComeça com: \"{inicio[:200]}\"")
         resumo.append(legenda)
+        rascunhos.append({"n": n, "arq": arq, "titulo": titulo, "post": posts[n - 1] if n <= len(posts) else ""})
         if mb < 49:
             telegram("sendVideo", {"caption": legenda, "supports_streaming": "true",
                                    "width": "1080", "height": "1920"}, arq, "video")
@@ -825,6 +827,8 @@ def main():
              os.path.join(PASTA, "transcricao.txt"), "document")
     with open(os.path.join(PASTA, "resumo.txt"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(resumo))
+    with open(os.path.join(PASTA, "rascunho.json"), "w", encoding="utf-8") as f:
+        json.dump(rascunhos, f, ensure_ascii=False)
     log("Pronto!")
 
 

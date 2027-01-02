@@ -50,11 +50,26 @@ on:
         description: "Opcional: link da pasta da campanha no OneDrive"
         required: false
         default: ""
+      tiktok:
+        description: "Mandar os cortes pro rascunho do TikTok"
+        type: choice
+        options: [nao, sim]
+        default: nao
+      posts:
+        description: "Opcional: legenda do post de cada corte, separadas por |"
+        required: false
+        default: ""
+
+# dois envios ao mesmo tempo estragam a chave do TikTok: um espera o outro
+concurrency:
+  group: ${{ github.event.inputs.tiktok == 'sim' && 'tiktok' || github.run_id }}
 
 jobs:
   cortar:
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    permissions:
+      contents: write
     steps:
       - name: Esconder o link da pasta no registro
         run: |
@@ -89,11 +104,23 @@ jobs:
           MODELO: ${{ github.event.inputs.modelo }}
           TITULOS: ${{ github.event.inputs.titulos }}
           CORRECOES: ${{ github.event.inputs.correcoes }}
+          POSTS: ${{ github.event.inputs.posts }}
           MODO: ${{ github.event.inputs.modo }}
           FRASES: ${{ github.event.inputs.frases }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python cortes.py
+      - name: Mandar pro rascunho do TikTok
+        if: github.event.inputs.tiktok == 'sim'
+        env:
+          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
+          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          pip install -q cryptography
+          python tiktok_rascunho.py
       - name: Guardar so a transcricao (os videos vao apenas pro Telegram)
         if: always()
         uses: actions/upload-artifact@v4
