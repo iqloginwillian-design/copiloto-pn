@@ -108,7 +108,8 @@ def baixar(link):
         return
     if "drive.google.com" in link:
         log("Baixando do Google Drive...")
-        rodar(["gdown", link, "-O", VIDEO])
+        achou = re.search(r"/d/([\w-]{20,})|[?&]id=([\w-]{20,})", link)
+        rodar(["gdown", f"https://drive.google.com/uc?id={achou.group(1) or achou.group(2)}" if achou else link, "-O", VIDEO])
         return
     log("Baixando o video...")
     try:

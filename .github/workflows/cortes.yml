@@ -79,13 +79,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Esconder o link da pasta no registro
+      - name: Esconder os links no registro
         run: |
           P=$(jq -r '.inputs.pasta // ""' "$GITHUB_EVENT_PATH")
           if [ -n "$P" ]; then
             echo "::add-mask::$P"
             echo "ONEDRIVE_PASTA=$P" >> "$GITHUB_ENV"
           fi
+          L=$(jq -r '.inputs.link // ""' "$GITHUB_EVENT_PATH")
+          case "$L" in *drive.google.com*) echo "::add-mask::$L" ;; esac
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
