@@ -21,7 +21,24 @@ def perguntar(nome, serve, dica):
         print(f"   Essa nao e a {nome}. {dica} Tenta de novo:")
 
 
+def achar_pasta():
+    """A pasta do proprio programa; se o Windows nao deixar gravar, a pasta do usuario."""
+    casa = os.path.expanduser("~")
+    for d in (os.path.dirname(os.path.abspath(__file__)), os.path.join(casa, "Downloads"),
+              os.path.join(casa, "Documents"), casa):
+        try:
+            teste = os.path.join(d, "teste_robo.tmp")
+            with open(teste, "w") as f:
+                f.write("ok")
+            os.remove(teste)
+            return d
+        except OSError:
+            continue
+    raise SystemExit("O Windows nao deixou gravar em nenhuma pasta. Me fala isso no chat.")
+
+
 def main():
+    arquivo = os.path.join(achar_pasta(), "chave_tiktok.txt")   # confere ANTES de pedir as chaves
     print("PASSO 1 de 3")
     key = perguntar("CLIENT KEY", e_key, "Ela comeca com sbaw.")
     print("\nCerto! PASSO 2 de 3")
@@ -70,9 +87,9 @@ def main():
         print("Nao deu certo:", r.get("error", "sem detalhe")); return
     if "video.upload" not in r.get("scope", ""):
         print("Faltou a permissao de rascunho (video.upload)."); return
-    with open("chave_tiktok.txt", "w") as f:
+    with open(arquivo, "w") as f:
         f.write(f"TIKTOK_CLIENT_KEY\n{key}\n\nTIKTOK_CLIENT_SECRET\n{secret}\n\nTIKTOK_REFRESH_TOKEN\n{r['refresh_token']}\n")
-    print("\nDeu certo! Salvei em chave_tiktok.txt. Ele vale como senha: nao mande pra ninguem.")
+    print("\nDeu certo! Salvei aqui:\n   " + arquivo + "\nEle vale como senha: nao mande pra ninguem.")
 
 
 if __name__ == "__main__":
