@@ -44,6 +44,7 @@ RECURSOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "robo_cortes
 # visual do Cortes Negocio
 FAIXA = 480                 # altura da faixa azul-marinho do titulo
 QUADRO_H = 1920 - FAIXA     # altura do video embaixo da faixa
+LINHA_QUEIXO = 1180         # o queixo fica acima daqui; a legenda comeca em 1200
 MARINHO, DOURADO = "07122B", "F2C34F"
 FINAL_LIMPO = 0.7           # segundos sem legenda no fim, pra escolher a capa no TikTok
 
@@ -503,8 +504,8 @@ def trocas_de_camera(a, b):
 def janela(cap, s, e, W, H):
     """Recorte 3:4 (o formato do quadro embaixo da faixa) com o rosto livre da legenda."""
     rostos = []
-    for k in range(5):
-        img = ler_quadro(cap, s + (e - s) * (k + 0.5) / 5)
+    for k in range(12):
+        img = ler_quadro(cap, s + (e - s) * (k + 0.5) / 12)
         r = achar_rosto(img) if img is not None else None
         if r:
             rostos.append(r)
@@ -525,7 +526,27 @@ def janela(cap, s, e, W, H):
         x, y = (W - cw) / 2, (H - ch) * 0.2
     x = int(max(0, min(W - cw, x))) // 2 * 2
     y = int(max(0, min(H - ch, y))) // 2 * 2
-    return cw // 2 * 2, ch // 2 * 2, x, y
+    if rostos:
+        # a legenda comeca em y=1200: o queixo tem que ficar acima dela
+        queixos = sorted(r[1] + r[2] * 0.52 for r in rostos)
+        testas = sorted(r[1] - r[2] * 0.85 for r in rostos)
+        queixo, testa = queixos[int(len(queixos) * 0.85)], testas[int(len(testas) * 0.15)]
+        livre = LINHA_QUEIXO - FAIXA
+        if (queixo - y) * QUADRO_H / ch > livre:
+            # 1o sobe a imagem (tira a sobra acima da cabeca); se nao bastar, abre o enquadramento
+            y = int(max(y, min(testa, queixo - livre * ch / QUADRO_H)))
+            escala = min(QUADRO_H / ch, livre / max(1, queixo - y))
+            cw = int(min(W, 1080 / escala))
+            x = int(max(0, min(W - cw, cx - cw / 2)))
+            ch = int(min(H - y, QUADRO_H * cw / 1080))
+            log(f"Rosto grande: enquadramento ajustado pra legenda nao cobrir ({cw}x{ch} em {x},{y}).")
+    return cw // 2 * 2, ch // 2 * 2, x // 2 * 2, y // 2 * 2
+
+
+def altura_final(cw, ch):
+    """Altura do video no quadro. Menor que QUADRO_H quando o enquadramento foi aberto por causa do rosto."""
+    h = int(1080 * ch / cw) // 2 * 2
+    return QUADRO_H if abs(h - QUADRO_H) < 12 else min(h, QUADRO_H)
 
 
 def montar_corte(n, a, b, frases, usar_gancho, titulo="", balao=""):
@@ -564,7 +585,10 @@ def montar_corte(n, a, b, frases, usar_gancho, titulo="", balao=""):
                f"[0:a:0]asplit={m}" + "".join(f"[ai{i}]" for i in range(m))]
     for i, (s, e, (cw, ch, x, y)) in enumerate(planos):
         filtros.append(f"[vi{i}]trim=start={s - ini_arq:.3f}:end={e - ini_arq:.3f},setpts=PTS-STARTPTS,"
-                       f"crop={cw}:{ch}:{x}:{y},scale=1080:{QUADRO_H}:flags=lanczos,setsar=1[v{i}]")
+                       f"crop={cw}:{ch}:{x}:{y},scale=1080:{altura_final(cw, ch)}:flags=lanczos,setsar=1,"
+                       f"pad=1080:{QUADRO_H}:0:0:color=0x{MARINHO}"
+                       + (f",drawbox=x=0:y={altura_final(cw, ch) - 6}:w=1080:h=6:color=0x{DOURADO}:t=fill"
+                          if altura_final(cw, ch) < QUADRO_H else "") + f"[v{i}]")
     for i, (s, e) in enumerate(pedacos):
         filtros.append(f"[ai{i}]atrim=start={s - ini_arq:.3f}:end={e - ini_arq:.3f},asetpts=PTS-STARTPTS[a{i}]")
     filtros.append("".join(f"[v{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0[vc]")
@@ -711,7 +735,8 @@ def fazer_capa(n, cap, palavras, planos, titulo):
         if rosto and nh > rosto[1] + rosto[2] * 0.6:
             x = int(max(0, min(w - nw, rosto[0] - nw / 2)))
             melhor = (0, img[0:nh, x:x + nw])
-    img = Image.fromarray(cv2.cvtColor(melhor[1], cv2.COLOR_BGR2RGB)).resize((1080, QUADRO_H), Image.LANCZOS)
+    img = Image.fromarray(cv2.cvtColor(melhor[1], cv2.COLOR_BGR2RGB))
+    img = img.resize((1080, altura_final(*img.size)), Image.LANCZOS)
     capa = Image.new("RGB", (1080, 1920), "#" + MARINHO)
     capa.paste(img, (0, FAIXA))
     d = ImageDraw.Draw(capa)
