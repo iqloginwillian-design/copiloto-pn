@@ -24,9 +24,9 @@ def pedir(metodo, caminho, **dados):
     return r
 
 
-def publicar(arq, legenda, so_teste=False):
+def publicar(arq, legenda, so_teste=False, capa_ms=1500):
     c = pedir("POST", f"{CONTA}/media", media_type="REELS", upload_type="resumable",
-              caption=legenda[:2200], share_to_feed="true", thumb_offset="1500")
+              caption=legenda[:2200], share_to_feed="true", thumb_offset=str(capa_ms))
     tam = os.path.getsize(arq)
     with open(arq, "rb") as f:
         u = requests.post(c["uri"], data=f, timeout=900, headers={

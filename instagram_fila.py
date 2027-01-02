@@ -1,0 +1,44 @@
+"""Publica a fila de cortes ja conferidos, um por vez, com intervalo.
+Nao repete: pula legenda que ja esta no perfil. Para tudo no primeiro erro."""
+import json, os, sys, time
+import requests
+import instagram_postar as ig
+
+PASTA = os.environ.get("FILA", "fila")
+LIMITE = int(os.environ.get("LIMITE") or 1)
+INTERVALO = float(os.environ.get("INTERVALO_MIN") or 45) * 60
+
+
+def no_perfil():
+    d = ig.pedir("GET", f"{ig.CONTA}/media", fields="caption,permalink,timestamp,media_product_type", limit="50")
+    return {" ".join((m.get("caption") or "").split()): m for m in d.get("data", [])}
+
+
+def main():
+    fila = json.load(open(os.path.join(PASTA, "fila.json"), encoding="utf-8"))
+    feitos = 0
+    try:
+        ja = no_perfil()
+        print(f"posts no perfil antes: {len(ja)}", flush=True)
+        for it in fila:
+            if " ".join(it["post"].split()) in ja:
+                print(f"{it['arq']}: ja estava no perfil", flush=True); continue
+            if feitos >= LIMITE:
+                break
+            if feitos:
+                time.sleep(INTERVALO)
+            link = ig.publicar(os.path.join(PASTA, it["arq"]), it["post"], capa_ms=it["capa_ms"])
+            feitos += 1
+            print(f"{it['arq']}: PUBLICADO {link}", flush=True)
+            ig.avisar(f"✅ Instagram: \"{it['titulo']}\" publicado.\n{link}")
+        ja = no_perfil()
+        faltam = [i["arq"] for i in fila if " ".join(i["post"].split()) not in ja]
+        print("conferencia no perfil, faltam:", faltam or "nenhum", flush=True)
+    except (ig.Erro, requests.RequestException, ValueError, KeyError) as e:
+        msg = str(e) if isinstance(e, ig.Erro) else "a conexao caiu (" + type(e).__name__ + ")"
+        print("PAROU:", msg, flush=True)
+        ig.avisar(f"⚠️ Instagram: a fila parou. {msg}"); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
