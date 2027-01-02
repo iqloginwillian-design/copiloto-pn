@@ -3330,3 +3330,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 02/01/2027 11:15,CRCLBUSDT,estudo-venda,41.78,42.32,40.70,1.30,
 02/01/2027 12:00,ADAUSDT,estudo-venda,0.11790,0.11922,0.11526,1.12,
 02/01/2027 12:00,ONDOUSDT,estudo-venda,0.12690,0.12813,0.12444,0.97,
+02/01/2027 12:45,ENAUSDT,estudo-venda,0.11140,0.11351,0.10717,1.90,
+02/01/2027 12:45,TRXUSDT,estudo-venda,0.28310,0.28438,0.28053,0.45,
+02/01/2027 12:45,GRAMUSDT,estudo-venda,0.66600,0.67568,0.64665,1.45,
