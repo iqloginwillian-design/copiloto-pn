@@ -1,12 +1,13 @@
 """Publica os cortes prontos como Reels no Instagram (API oficial, Unified Login).
-Segredos: IG_TOKEN (usuario do sistema do portfolio) e IG_USER_ID (numero da conta profissional)."""
+Segredo: IG_TOKEN (gerado no painel do app da Meta)."""
 import json, os, sys, time
 import requests
 from tiktok_rascunho import Erro, avisar, seg
 
 API = os.environ.get("IG_API", "https://graph.facebook.com")
 LISTA = os.path.join("saida", "rascunho.json")
-POR_VEZ = 3
+POR_VEZ = 5
+CONTA = os.environ.get("IG_USER_ID") or "17841435068484741"  # @cortes.negcio (numero publico, nao e senha)
 
 
 def pedir(metodo, caminho, **dados):
@@ -24,7 +25,7 @@ def pedir(metodo, caminho, **dados):
 
 
 def publicar(arq, legenda):
-    c = pedir("POST", f"{seg('IG_USER_ID')}/media", media_type="REELS", upload_type="resumable",
+    c = pedir("POST", f"{CONTA}/media", media_type="REELS", upload_type="resumable",
               caption=legenda[:2200], share_to_feed="true", thumb_offset="1500")
     tam = os.path.getsize(arq)
     with open(arq, "rb") as f:
@@ -42,7 +43,7 @@ def publicar(arq, legenda):
     else:
         raise Erro("o Instagram demorou demais pra processar. Nada foi publicado.")
     # daqui pra frente nao tenta de novo: repetir poderia publicar duas vezes
-    p = pedir("POST", f"{seg('IG_USER_ID')}/media_publish", creation_id=c["id"])
+    p = pedir("POST", f"{CONTA}/media_publish", creation_id=c["id"])
     try:
         return pedir("GET", p["id"], fields="permalink").get("permalink", "")
     except (Erro, requests.RequestException, ValueError):
@@ -52,7 +53,7 @@ def publicar(arq, legenda):
 def main():
     if not os.path.exists(LISTA):
         print("Nenhum corte pra postar."); return
-    if not seg("IG_TOKEN") or not seg("IG_USER_ID"):
+    if not seg("IG_TOKEN"):
         avisar("⚠️ Instagram: a conta ainda não foi ligada. Os vídeos estão aqui no Telegram."); sys.exit(1)
     falhou = False
     for it in json.load(open(LISTA, encoding="utf-8"))[:POR_VEZ]:
