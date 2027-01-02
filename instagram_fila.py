@@ -33,7 +33,7 @@ def main():
                 print(f"{it['arq']}: ja estava no perfil", flush=True); continue
             if feitos >= LIMITE:
                 break
-            if feitos:
+            if feitos or os.environ.get("ESPERAR_ANTES") == "sim":
                 time.sleep(INTERVALO)
             link = ig.publicar(os.path.join(PASTA, it["arq"]), it["post"], capa_ms=it["capa_ms"],
                                capa_url=f"{CAPAS}/{it['capa']}" if it.get("capa") else "")
