@@ -3289,3 +3289,6 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 02/01/2027 01:15,MSTRBUSDT,estudo-venda,61.17,61.58,60.35,0.67,
 02/01/2027 01:15,XLMUSDT,estudo-venda,0.10310,0.10400,0.10129,0.88,
 02/01/2027 04:15,TAOUSDT,estudo-venda,146.90,147.75,145.20,0.58,
+02/01/2027 05:15,PUMPUSDT,estudo-venda,0.0035010,0.0035285,0.0034460,0.79,
+02/01/2027 05:15,AVAXUSDT,estudo-venda,5.2990,5.3664,5.1643,1.27,
+02/01/2027 05:15,AAVEUSDT,estudo-venda,90.37,91.57,87.97,1.33,
