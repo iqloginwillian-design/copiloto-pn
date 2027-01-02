@@ -20,6 +20,8 @@ def main():
     try:
         ja = no_perfil()
         print(f"posts no perfil antes: {len(ja)}", flush=True)
+        for k, m in list(ja.items())[:10]:
+            print("perfil legenda:", m.get("media_product_type"), m.get("permalink"), repr(k), flush=True)
         for it in fila:
             if " ".join(it["post"].split()) in ja:
                 print(f"{it['arq']}: ja estava no perfil", flush=True); continue
