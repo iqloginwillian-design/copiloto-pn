@@ -3281,3 +3281,4 @@ data_hora_brasilia,par,tipo,preco,stop,alvo,stop_pct,resultado
 01/01/2027 17:30,FFUSDT,estudo-venda,0.023100,0.023243,0.022814,0.62,
 01/01/2027 18:15,GRAMUSDT,estudo,0.70700,0.69730,0.72640,1.37,
 01/01/2027 18:15,FFUSDT,estudo-venda,0.022940,0.023213,0.022394,1.19,
+01/01/2027 23:30,NVDABUSDT,estudo-venda,133.27,133.85,132.10,0.44,
